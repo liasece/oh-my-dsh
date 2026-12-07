@@ -36,7 +36,8 @@
 3. 浏览器要用宿主数据：在 `lib/remote.js` 加方法 spec、`lib/typert.js` 加清单、`lib/service.js` 加 `@Remote` 方法，并在 `client.js` 里同步同一份 spec（浏览器侧不能引用 host 文件）。
 4. 界面：在 `client.js` 对应 `register*` 里注册槽位，文案同时写中文与英文两份字典；功能开关接 `writeSection(form, '<段名>', { enabled })`。
 5. 合并设置页：新板块加进 `OhMyDshSettings` 的 `blocks`，标题、关闭提示、开关文案从该功能字典取。
-6. 收尾：补测试，更新 `README.md` 字段表、`CHANGELOG.md` 与 `AGENTS.md` 的文档入口。
+6. 纯浏览器功能（拖动引用就是这样）：宿主只留 `lib/<功能>/config.js` 的 `enabled` 段接进 `index.js` 的 `Config`，界面与数据都在 `client.js`，不需要 `lib/remote.js`。
+7. 收尾：补测试，更新 `README.md` 字段表、`CHANGELOG.md` 与 `AGENTS.md` 的文档入口。
 
 ## 宿主 API 约定
 
@@ -73,6 +74,10 @@ npm run check # node --check 检查宿主和浏览器入口
 - 只改 `lib/remote.js` 忘了 `client.js` 里的同名 spec，浏览器调用报参数校验错误。
 - 槽位 id 没挂 `oh-my-dsh.*` 前缀，或 `settings.section` 注册了第二页，导航里出现重复入口。
 - 只改中文字典，英文界面缺文案。
+- 只靠 `drop` 给拖动引用收尾：宿主的排序在 `dragend` 里提交最后一个标记，`drop` 不保证送到，用户看到的就是「拖了半天什么都没进输入框，行却换了位置」。
+- 一声不响地忽略一次拖动：能力门缺席、行对应的记录已经不在快照里、草稿刚好变了，都要在提示条或提示信息里说出来，否则用户只会以为功能没生效。
+- 给拖动引用做一个「宿主源缺席时的降级芯片」：芯片没有序列化器，整条消息发不出去。
+- 拖动引用落点时用 `inputActions.insertText` 插芯片：它只认纯文本，插完是一条死文字，不是引用。
 - 为了让峰谷「立即生效」去改 `agent/request`，被宿主判成路由冲突。
 
 ## 开发历史

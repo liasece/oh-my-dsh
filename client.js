@@ -1651,7 +1651,56 @@ window.__ModuleLoader__.load({
 .omd-setError{color:var(--dsw-alias-state-error-primary)}
 .omd-setNote{color:var(--dsw-alias-label-tertiary)}
 /* 功能开关（.omd-switch）是插件级共用控件，样式在模块顶层的 CSS 里，板块开关与峰谷开关同一份。 */
-.omd-srOnly{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}`
+.omd-srOnly{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+/* 工作区目录：每个工作区一行，展开后在行内填新目录，确认前不写任何东西。 */
+.omd-ws{display:flex;flex-direction:column;gap:12px}
+.omd-wsList{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:8px}
+.omd-wsRow{border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-1);overflow:hidden}
+.omd-wsRow[data-open="true"]{border-color:var(--dsw-alias-border-l4)}
+.omd-wsHead{display:flex;align-items:center;gap:12px;padding:10px 12px}
+.omd-wsText{display:flex;flex-direction:column;flex:1;gap:2px;min-width:0}
+.omd-wsTitle{font-size:13px;font-weight:600;line-height:20px}
+.omd-wsPath{display:block;font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:12px;
+  line-height:18px;color:var(--dsw-alias-label-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.omd-wsMeta{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
+.omd-wsForm{display:flex;flex-direction:column;gap:8px;padding:10px 12px 12px;border-top:.5px solid var(--dsw-alias-border-l2)}
+.omd-wsLabel{font-size:12px;font-weight:500;line-height:18px;color:var(--dsw-alias-label-secondary)}
+.omd-wsField{display:flex;align-items:center;gap:8px}
+.omd-wsInput{flex:1;width:auto;min-width:0;height:30px}
+.omd-wsFormActions{display:flex;justify-content:flex-end;gap:8px}
+.omd-btn{box-sizing:border-box;height:28px;padding:0 12px;font:inherit;font-size:12px;line-height:18px;
+  border-radius:var(--dsw-radius-sm,6px);border:.5px solid var(--dsw-alias-border-l4);
+  background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);cursor:pointer;white-space:nowrap}
+.omd-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
+.omd-btn:disabled{opacity:.5;cursor:default}
+.omd-btn:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}
+.omd-btnPrimary{border-color:transparent;background:var(--dsw-alias-state-business-primary);color:#fff}
+.omd-btnPrimary:hover:not(:disabled){background:var(--dsw-alias-state-business-primary);filter:brightness(1.06)}
+.omd-wsResult{display:flex;flex-direction:column;gap:4px;padding:10px 12px;border-radius:var(--dsw-radius-md);
+  border:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1)}
+.omd-wsResultTitle{font-size:13px;font-weight:500;line-height:20px}
+.omd-wsResultTitle code{font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,monospace);
+  font-size:12px;color:var(--dsw-alias-label-secondary);word-break:break-all}
+.omd-wsResultLine{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary);word-break:break-all}
+.omd-wsWarn{color:var(--dsw-alias-state-warning-primary,var(--dsw-alias-label-secondary))}
+.omd-wsResultActions{display:flex;justify-content:flex-end;margin-top:2px}
+/*
+ * 拖动引用：拖动期间贴在输入框上沿的一行提示。
+ *
+ * 只在落点范围内出现，所以不需要背景板；用与宿主输入框下方同一套宽度公式对齐
+ * 卡片边缘，松手前的一瞬间它不会跳位置。
+ */
+.omd-drop{box-sizing:border-box;display:flex;align-items:center;gap:6px;margin:0 auto;
+  width:calc(100% - var(--dsh-composer-side-clearance,0px) * 2 - var(--dsh-composer-dock-inset,0px) * 4);
+  max-width:calc(var(--dsh-composer-card-max-width,720px) - var(--dsh-composer-dock-inset,0px) * 4);
+  min-width:0;padding:2px 4px;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px;
+  animation:omd-dropIn .12s ease-out}
+.omd-drop[data-level="ok"]{color:var(--dsw-alias-label-secondary)}
+.omd-drop[data-level="error"]{color:var(--dsw-alias-state-error-primary)}
+.omd-dropIcon{flex:none;opacity:.9}
+.omd-dropText{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+@keyframes omd-dropIn{from{opacity:0;transform:translateY(2px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.omd-drop{animation:none}}`
 
     function CloseIcon() {
       return h('svg', { viewBox: '0 0 16 16', width: 12, height: 12, 'aria-hidden': true },
@@ -2386,6 +2435,665 @@ window.__ModuleLoader__.load({
       return { t: fallback, Settings: HistorySettings }
     }
 
+    //#region 拖动引用
+    /**
+     * 拖动引用：把侧栏的一行拖进输入框，落成一条引用。
+     *
+     * 会话行与工作区行本来就要支持拖动排序，所以行上已经带着 `data-row-key` 和
+     * `draggable`。这里不去改宿主的行，只在文档层旁听 `dragstart`，把「拖的是
+     * 哪一行」换算成一条引用载荷；落点只认输入框那一带（卡片本身与它的 dock），
+     * 因为拖动期间宿主已经在文档层接住了所有落点，不自己划出范围就会把整页都当
+     * 成落点。
+     *
+     * 载荷在 `dragstart` 时一次算完，落点时不再查任何异步数据，于是插入用的 span
+     * 与载荷来自同一版草稿。会话引用写成宿主认识的 `dsh-session:` 语法；工作区在
+     * 宿主里没有可解析的引用语法，写成「目录引用 + 名字与 ID 的注记」，让模型既
+     * 知道去哪个目录读，也知道这是哪个工作区。
+     */
+    const DRAG_REFERENCE_NS = 'oh-my-dsh.drag-reference'
+    /**
+     * 一条消息最多带几条会话引用。
+     *
+     * 取值与宿主 `maxReferences` 的默认值（同时也是上限）一致。超出的引用会让
+     * `agent/pre-step` 在用户消息之后直接终止整个回合，所以在插入时就挡住。
+     */
+    const MAX_SESSION_REFERENCES = 3
+    /** 输入框卡片：只在这个盒子（以及它所在的座位）里接受落点。 */
+    const COMPOSER_CARD = '[data-composer-card]'
+    /** 输入框座位：卡片周围的 dock 也算输入框的地盘，松手落在提示条上同样有效。 */
+    const COMPOSER_SEAT = '[data-composer-seat]'
+    /** 会话正文根节点：靠它判断落点属于哪个会话，避免插到别的会话里。 */
+    const CONVERSATION_ROOT = '[data-conversation-session]'
+    /** 侧栏行的身份：`session:<id>` 或 `workspace:<id>`。 */
+    const ROW_KEY = /^(session|workspace):(.+)$/u
+    /** 正在拖动的行：dock 可能因为切会话重建，载荷不能只活在组件里。 */
+    const rowDrag = { current: null }
+
+    /** UTF-8 文本转 base64url（不带填充）。 */
+    function toBase64Url(text) {
+      const bytes = new TextEncoder().encode(text)
+      let binary = ''
+      for (const byte of bytes) binary += String.fromCharCode(byte)
+      return btoa(binary).replace(/\+/gu, '-').replace(/\//gu, '_').replace(/=+$/u, '')
+    }
+
+    /** base64url 还原成 UTF-8 文本；解不开时返回 undefined。 */
+    function fromBase64Url(text) {
+      try {
+        const padded = text.replace(/-/gu, '+').replace(/_/gu, '/') + '='.repeat((4 - (text.length % 4)) % 4)
+        const binary = atob(padded)
+        const bytes = new Uint8Array(binary.length)
+        for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
+        return new TextDecoder().decode(bytes)
+      } catch {
+        return undefined
+      }
+    }
+
+    /**
+     * 会话引用的模型侧文本。
+     *
+     * 语法由 `dsh-session-reference` 定义：`@[标签](dsh-session:base64url(JSON.stringify(id)))`，
+     * 标签里的 `\` 与 `]` 要转义。宿主解码后会重新编码并逐字节比对，所以这里不能
+     * 自己发明变体；测试里钉了一组固定向量来守住这一点。
+     * @param label 芯片上显示的标题，同时作为模型看到的链接文字。
+     * @param sessionId 会话 id。
+     */
+    function sessionReferenceMention(label, sessionId) {
+      const escaped = String(label).replace(/[\\\]]/gu, '\\$&')
+      return `@[${escaped}](dsh-session:${toBase64Url(JSON.stringify(String(sessionId)))})`
+    }
+
+    /**
+     * 从会话引用文本里取回会话 id。
+     * @param ref 引用文本。
+     * @returns 会话 id；不是会话引用时返回 undefined。
+     */
+    function sessionIdOfReference(ref) {
+      const matched = /^@\[(?:\\.|[^\\\]])*\]\(dsh-session:([A-Za-z0-9_-]+)\)$/u.exec(String(ref))
+      if (matched === null) return undefined
+      const json = fromBase64Url(matched[1])
+      if (json === undefined) return undefined
+      try {
+        const id = JSON.parse(json)
+        return typeof id === 'string' ? id : undefined
+      } catch {
+        return undefined
+      }
+    }
+
+    /**
+     * 目录引用的模型侧文本。
+     *
+     * 规则与 `dsh-file-reference` 的 `formatFileMention` 一致：结尾的斜杠表示目录，
+     * 路径里有空白就用引号包起来。唯一的区别是目录这里把引号闭上，因为宿主那条
+     * 「还在输入」的未闭合引号不是一条能用的引用。路径里有控制字符或引号时无法
+     * 表达，返回 undefined。
+     * @param path 绝对路径。
+     */
+    function folderReferenceMention(path) {
+      const normalized = String(path).endsWith('/') ? String(path) : `${path}/`
+      if (/[\u0000-\u001f\u007f-\u009f"]/u.test(normalized)) return undefined
+      return /\s/u.test(normalized) ? `@"${normalized}"` : `@${normalized}`
+    }
+
+    /**
+     * 工作区引用的模型侧文本。
+     *
+     * 先给一条目录引用（模型按文件引用的规则去读这个目录），再补一句名字与 ID：
+     * 名字可能与目录名不同，而插件的宿主工具都按工作区 ID 定位。
+     * @param title 工作区名字。
+     * @param path 工作区目录。
+     * @param workspaceId 工作区 id。
+     */
+    function workspaceReferenceText(title, path, workspaceId) {
+      const mention = folderReferenceMention(path)
+      return `${mention ?? path} (workspace: ${title}, workspaceId: ${workspaceId})`
+    }
+
+    /** 压成一行：标题里的换行会破坏引用文本与提示条。 */
+    function oneLine(value) {
+      return String(value ?? '').replace(/\s+/gu, ' ').trim()
+    }
+
+    /** 路径最后一段，用作取不到名字时的兜底。 */
+    function baseName(path) {
+      const parts = String(path).split('/').filter(part => part !== '')
+      return parts.at(-1) ?? ''
+    }
+
+    /**
+     * 提示条里的小图标：与输入框里芯片同一套形状（会话是对话气泡，工作区是文件夹）。
+     *
+     * 不用宿主的图标组件：精简 profile 里可能没有 primitives 包，这里只是装饰，
+     * 自己画一条路径最稳。
+     */
+    function DragHintIcon(props) {
+      const session = props.kind === 'session'
+      return h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, 'aria-hidden': true, className: 'omd-dropIcon' },
+        session
+          ? h('path', {
+            d: 'M2.6 4.3h10.8v6.4H7.4L4.6 13v-2.3H2.6z',
+            stroke: 'currentColor',
+            strokeWidth: 1.3,
+            strokeLinejoin: 'round',
+            fill: 'none',
+          })
+          : h('path', {
+            d: 'M2.2 4.4h4l1.3 1.7h6.3v6.5a1 1 0 0 1-1 1H3.2a1 1 0 0 1-1-1z',
+            stroke: 'currentColor',
+            strokeWidth: 1.3,
+            strokeLinejoin: 'round',
+            fill: 'none',
+          }))
+    }
+
+    const dragReferenceZh = {
+      'settings.title': '拖动引用',
+      'settings.description': '把侧栏里的会话或工作区拖到输入框，落下来就是一条引用。会话引用会让 agent 读到那个会话最近的对话；工作区引用带上它的名字、目录和 ID。',
+      'settings.enabledHint': '已关闭拖动引用。侧栏的行仍然可以拖动排序。',
+      'hint.session': '松开即可引用会话「{label}」',
+      'hint.workspace': '松开即可引用工作区「{label}」',
+      'hint.drop': '把「{label}」放到输入框里就能引用',
+      'hint.dropRow': '松开即可把这一行插成引用',
+      'hint.self': '不能把当前会话引用给它自己',
+      'hint.limit': '一条消息最多引用 {max} 个会话',
+      'hint.busy': '输入框正在发送，等这一条发完再拖',
+      'hint.capability': '这一版没有引用服务，插进去的引用发不出去',
+      'hint.unresolved': '这一行现在取不到内容，可能刚归档',
+      'notice.self': '当前会话不能引用自己：模型读不到自己的对话。',
+      'notice.limit': '一条消息最多引用 {max} 个会话，先删掉一条再拖进来。',
+      'notice.stale': '这次拖放没落到草稿上，请再拖一次。',
+      'notice.capability': '宿主没有注册引用源，插进去的引用会让整条消息发不出去，所以这次没有插入。',
+      'notice.unresolved': '这一行对应的记录已经不在列表里，可能刚被归档或删除，所以这次没有插入。',
+    }
+    const dragReferenceEn = {
+      'settings.title': 'Drag to reference',
+      'settings.description': 'Drag a session or workspace row from the sidebar onto the composer and it lands as a reference. A session reference lets the agent read that conversation\'s recent turns; a workspace reference carries its name, directory, and id.',
+      'settings.enabledHint': 'Drag to reference is off. Sidebar rows stay draggable for reordering.',
+      'hint.session': 'Release to reference session "{label}"',
+      'hint.workspace': 'Release to reference workspace "{label}"',
+      'hint.drop': 'Drop "{label}" into the composer to reference it',
+      'hint.dropRow': 'Release to insert this row as a reference',
+      'hint.self': 'You cannot reference the current session',
+      'hint.limit': 'A message can reference at most {max} sessions',
+      'hint.busy': 'The composer is sending; wait for it to finish',
+      'hint.capability': 'This build has no reference source, so an inserted reference could not be sent',
+      'hint.unresolved': 'This row has no content right now; it may have just been archived',
+      'notice.self': 'The current session cannot reference itself: the model cannot read its own conversation.',
+      'notice.limit': 'A message can reference at most {max} sessions. Remove one before dragging another in.',
+      'notice.stale': 'The drop did not land in the draft; please try again.',
+      'notice.capability': 'The Host registers no reference source, so an inserted reference would block the message; nothing was inserted.',
+      'notice.unresolved': 'The record behind this row is gone from the list, so it may have just been archived or deleted; nothing was inserted.',
+    }
+
+    /**
+     * 注册拖动引用。
+     *
+     * 挂一个 dock 组件在输入框下方：它平时不渲染任何东西，只在拖动期间显示一行
+     * 提示，告诉用户松手会得到什么，或者为什么这里不能松手。
+     * @param ctx 浏览器侧上下文。
+     */
+    function registerDragReference(ctx) {
+      ctx.effect(() => ctx.locale.register(DRAG_REFERENCE_NS, { zh: dragReferenceZh, en: dragReferenceEn }), 'oh-my-dsh: drag reference dictionaries')
+      // 槽位一般会注入 `t`；万一没有，退回自己绑定的同一个命名空间。
+      const fallback = ctx.locale.bind(DRAG_REFERENCE_NS)
+
+      /**
+       * DSH 的 `@` 引用源（`reference`）在不在。
+       *
+       * 芯片的模型侧文本由它序列化：源缺席时插进去的芯片会让整条消息发不出去
+       * （宿主在提交时找不到序列化器），所以我们干脆不提供落点，与 `@` 菜单在
+       * 同一套能力上失效。
+       */
+      const referenceReady = () => {
+        try {
+          return typeof ctx.remote?.fileReferences?.list === 'function'
+            && typeof ctx.remote?.sessionReferenceResolver?.candidates === 'function'
+        } catch {
+          return false
+        }
+      }
+
+      /**
+       * 当前会话的输入门面。
+       *
+       * 芯片只有这一条插入路径：`insertReference` 在 `SessionInput` 上，而 dock 拿到的
+       * `inputActions` 只有纯文本。拿不到门面时退化成纯文本插入，而不是把芯片塞进去。
+       * @param sessionId 当前会话 id。
+       */
+      const inputOf = (sessionId) => {
+        const conversation = typeof ctx.get === 'function' ? ctx.get('conversation') : undefined
+        const actx = typeof ctx.sessions?.scope === 'function' ? ctx.sessions.scope(sessionId) : undefined
+        if (actx === undefined || typeof conversation?.input?.for !== 'function') return undefined
+        try {
+          return conversation.input.for(actx)
+        } catch {
+          return undefined
+        }
+      }
+
+      /**
+       * 一行会话的引用载荷。
+       * @param sessionId 会话 id。
+       * @returns 载荷；会话已经不在列表里（刚归档、刚删）时返回 undefined。
+       */
+      const sessionPayload = (sessionId) => {
+        const summary = ctx.sessions?.list?.getSnapshot?.()?.byId?.[sessionId]
+        if (summary === undefined || summary.blank === true) return undefined
+        const title = oneLine(summary.displayTitle) || oneLine(summary.title) || sessionId
+        const mention = sessionReferenceMention(title, sessionId)
+        return {
+          kind: 'session',
+          id: sessionId,
+          title,
+          label: title,
+          appearance: 'session',
+          ref: mention,
+          clipboardText: mention,
+        }
+      }
+
+      /**
+       * 一行工作区的引用载荷。
+       * @param workspaceId 工作区 id。
+       * @returns 载荷；工作区快照里没有这一行时返回 undefined。
+       */
+      const workspacePayload = (workspaceId) => {
+        const workspaces = typeof ctx.get === 'function' ? ctx.get('workspaces') : undefined
+        const items = workspaces?.list?.getSnapshot?.()?.items
+        const item = Array.isArray(items) ? items.find(entry => entry?.workspaceId === workspaceId) : undefined
+        if (item === undefined || typeof item.path !== 'string' || item.path === '') return undefined
+        const title = oneLine(item.title) || baseName(item.path) || workspaceId
+        const mention = folderReferenceMention(item.path)
+        const ref = workspaceReferenceText(title, item.path, workspaceId)
+        return {
+          kind: 'workspace',
+          id: workspaceId,
+          title,
+          // 芯片按目录引用显示：名字加斜杠，跟 `@` 菜单里选目录的观感一致。
+          label: `${title}/`,
+          appearance: 'folder',
+          ref,
+          // 复制出去的是那条目录引用；名字与 ID 只进模型侧文本。
+          clipboardText: mention ?? ref,
+        }
+      }
+
+      /** 这一行是哪条记录的引用载荷。 */
+      const payloadOfKey = (key) => {
+        const matched = ROW_KEY.exec(String(key ?? ''))
+        if (matched === null) return undefined
+        return matched[1] === 'session' ? sessionPayload(matched[2]) : workspacePayload(matched[2])
+      }
+
+      /**
+       * 落点属于谁。
+       *
+       * 只看卡片与座位还不够：并排打开两个会话时，谁都可能收到同一个 drop 事件。
+       * 会话根节点上的 `data-conversation-session` 是宿主给出的归属，缺了它（旧
+       * 宿主）就退回只看落点范围。
+       *
+       * 返回值分三档：`card` 是真正的落点，松手就插入；`column` 是同一条会话的
+       * 正文，不是落点，只借提示条说明该把行拖到哪儿；`out` 是别处，什么都不做。
+       */
+      const zoneOf = (target, sessionId) => {
+        if (!(target instanceof Element)) return 'out'
+        const owner = target.closest(CONVERSATION_ROOT)
+        const ownerId = owner?.getAttribute('data-conversation-session')
+        if (typeof ownerId === 'string' && ownerId !== '' && ownerId !== sessionId) return 'out'
+        if (target.closest(COMPOSER_CARD) !== null) return 'card'
+        if (target.closest(COMPOSER_SEAT) !== null) return 'card'
+        return owner === null ? 'out' : 'column'
+      }
+
+      function DragReferenceDock(props) {
+        const { sessionId, useInput, inputActions, configForm, t } = props
+        const tr = typeof t === 'function' ? t : fallback
+        const enabled = useSectionEnabled(configForm, 'dragReference')
+        // 提示条：拖动期间每次 dragover 都会重算，所以只在内容真的变了才写 state。
+        const [hint, setHint] = React.useState(null)
+        const shown = React.useRef('')
+        // 事件在文档层跑，读的必须是最新一次渲染的输入状态。
+        const live = React.useRef({ phase: 'plain', referenced: '' })
+        // 松手时真正要插的那一次拖动：只有最后一次 dragover 落在卡片上才算数。
+        const armed = React.useRef(null)
+        const phase = useInput(input => input?.phase ?? 'plain')
+        /**
+         * 草稿里已经引用了哪几个会话。
+         *
+         * 订阅成一行字符串而不是数组：这个值只在「引用了哪个会话」变化时才变，
+         * 不会因为用户每敲一个字就重渲染这段组件。
+         */
+        const referenced = useInput(input => (input?.occurrences ?? [])
+          .map(occurrence => sessionIdOfReference(occurrence.ref))
+          .filter(id => id !== undefined)
+          .sort()
+          .join('\n'))
+
+        React.useEffect(() => {
+          live.current.phase = phase
+          live.current.referenced = referenced
+        }, [phase, referenced])
+
+        const show = React.useCallback((next) => {
+          const key = next === null ? '' : `${next.kind}|${next.level}|${next.text}`
+          if (key === shown.current) return
+          shown.current = key
+          setHint(next)
+        }, [])
+
+        /**
+         * 这次落点会成功吗。
+         *
+         * 失败原因直接写进提示条：用户不用先松手、再看出错才知道为什么插不进去。
+         * `reason` 同时决定松手之后留在输入框里的那句话。
+         */
+        const verdictFor = (payload) => {
+          if (live.current.phase !== 'plain' && live.current.phase !== 'claimed') return { ok: false, reason: 'busy' }
+          if (payload.kind !== 'session') return { ok: true }
+          if (payload.id === sessionId) return { ok: false, reason: 'self' }
+          const ids = live.current.referenced === '' ? [] : live.current.referenced.split('\n')
+          if (!ids.includes(payload.id) && ids.length >= MAX_SESSION_REFERENCES) return { ok: false, reason: 'limit' }
+          return { ok: true }
+        }
+
+        /**
+         * 拒绝理由的两句话：提示条里一句短的，松手后留在输入框里一句完整的。
+         * @param reason 判定给出的原因。
+         * @param short 是否要拖动中的那句短话。
+         */
+        const refusalText = (reason, short) => {
+          if (reason === 'self') return short ? tr('hint.self') : tr('notice.self')
+          if (reason === 'limit') {
+            return format(short ? tr('hint.limit') : tr('notice.limit'), { max: MAX_SESSION_REFERENCES })
+          }
+          return tr('hint.busy')
+        }
+
+        /**
+         * 这一行取不到载荷时的那句话。
+         *
+         * 取不到有两种原因：宿主没有注册 `reference` 源（芯片没有序列化器），或者
+         * 这一行对应的记录已经不在快照里。它们都必须说出来：一声不响地忽略拖动，
+         * 用户只会以为功能没生效。
+         * @param drag 拖动记录。
+         * @param short 是否要拖动中的那句短话。
+         */
+        const missingText = (drag, short) => {
+          const capability = drag.reason === 'capability'
+          if (short) return tr(capability ? 'hint.capability' : 'hint.unresolved')
+          return tr(capability ? 'notice.capability' : 'notice.unresolved')
+        }
+
+        /** 落点在卡片上时该显示哪一行提示。 */
+        const hintFor = (drag) => {
+          const kind = drag.kind
+          if (drag.payload === null) return { kind, level: 'error', text: missingText(drag, true) }
+          const verdict = verdictFor(drag.payload)
+          if (!verdict.ok) return { kind, level: 'error', text: refusalText(verdict.reason, true) }
+          return {
+            kind,
+            level: 'ok',
+            text: format(tr(kind === 'session' ? 'hint.session' : 'hint.workspace'), { label: drag.payload.title }),
+          }
+        }
+
+        /**
+         * 指针在这条会话的正文上空时的提示。
+         *
+         * 正文不是落点，所以这里只说明下一步：把行落到输入框里就能引用。这一档也
+         * 顺带回答了「拖动有没有被这个功能看见」：看不清状态时，用户至少能确认
+         * 卡片里那条引用是可以插的，还是缺东西插不进去。
+         */
+        const columnHintFor = (drag) => ({
+          kind: drag.kind,
+          level: drag.payload === null ? 'error' : 'info',
+          text: drag.payload === null
+            ? missingText(drag, true)
+            : format(tr('hint.drop'), { label: drag.payload.title }),
+        })
+
+        /**
+         * 把载荷插进草稿。
+         *
+         * 插入点取选区末尾：拖动是「往草稿里补一条引用」，不该替换用户先前选中的
+         * 文字，所以把 span 收成一点再插。
+         */
+        const commit = (payload) => {
+          const span = inputActions.captureInsertion?.()
+          if (span === undefined) return
+          const caret = { start: span.end, end: span.end, draftRev: span.draftRev }
+          const input = inputOf(sessionId)
+          if (input !== undefined) {
+            const reference = {
+              source: 'reference',
+              ref: payload.ref,
+              label: payload.label,
+              appearance: payload.appearance,
+              clipboardText: payload.clipboardText,
+            }
+            if (input.insertReference(reference, caret)) {
+              input.focus()
+              return
+            }
+            // 门面在，但这一版草稿已经变了（用户正好在打字）：说一声，别静默吞掉。
+            input.notify('error', tr('notice.stale'))
+            return
+          }
+          // 没有输入门面（精简 profile）：至少把模型侧文本放进草稿。
+          if (inputActions.insertText(payload.ref, caret)) return
+          console.warn('[oh-my-dsh] drag reference: the composer rejected the insertion')
+        }
+
+        /**
+         * 按判定结果插入，或者把拒绝原因留在输入框里。
+         * @param drag 拖动记录。
+         */
+        const settle = (drag) => {
+          if (drag.payload === null) {
+            inputOf(sessionId)?.notify('error', missingText(drag, false))
+            return
+          }
+          const verdict = verdictFor(drag.payload)
+          if (verdict.ok) commit(drag.payload)
+          else inputOf(sessionId)?.notify('error', refusalText(verdict.reason, false))
+        }
+
+        React.useEffect(() => {
+          if (typeof sessionId !== 'string' || !enabled) return undefined
+          if (typeof inputActions?.captureInsertion !== 'function') return undefined
+
+          /**
+           * 从数据传输对象里读出宿主写的行标识。
+           *
+           * 宿主在行的 dragstart 里写了 `text/plain`：会话行写会话 id，工作区行写
+           * 工作区 id。`dragover` 期间浏览器还保护着这份数据，只有 `drop` 才读得到，
+           * 所以它只用来在落点上核对这是哪一行，以及在我们没赶上 dragstart 时补上
+           * 这一次拖动。
+           */
+          const rowKeyOfTransfer = (dataTransfer) => {
+            if (dataTransfer === null || dataTransfer === undefined) return null
+            let key = ''
+            try {
+              if (!Array.from(dataTransfer.types ?? []).includes('text/plain')) return null
+              key = dataTransfer.getData('text/plain')
+            } catch {
+              return null
+            }
+            return typeof key === 'string' && key !== '' ? key : null
+          }
+
+          /** 宿主给行的拖动意图是 move；拖动选中的文字多半是 copy 或 all。 */
+          const looksLikeRowDrag = (dataTransfer) => {
+            if (dataTransfer === null || dataTransfer === undefined) return false
+            if (!Array.from(dataTransfer.types ?? []).includes('text/plain')) return false
+            return dataTransfer.effectAllowed === 'move'
+          }
+
+          /**
+           * 按行标识算出这一次拖动该插入什么。
+           *
+           * 行节点上的 `data-row-key` 带前缀（`session:`、`workspace:`），而宿主写进
+           * `text/plain` 的是不带前缀的裸 id，两种都要认。认不出来就返回 null：那是
+           * 别的行（空状态、展开更多），不归这个功能管。
+           */
+          const dragOfKey = (key) => {
+            if (typeof key !== 'string' || key === '') return null
+            const matched = ROW_KEY.exec(key)
+            const kind = matched === null ? 'session' : matched[1]
+            if (!referenceReady()) return { kind, rowKey: key, payload: null, reason: 'capability' }
+            if (matched !== null) {
+              const payload = kind === 'session' ? sessionPayload(matched[2]) : workspacePayload(matched[2])
+              return payload === undefined
+                ? { kind, rowKey: key, payload: null, reason: 'unresolved' }
+                : { kind, rowKey: key, payload }
+            }
+            const session = sessionPayload(key)
+            if (session !== undefined) return { kind: 'session', rowKey: key, payload: session }
+            const workspace = workspacePayload(key)
+            if (workspace !== undefined) return { kind: 'workspace', rowKey: key, payload: workspace }
+            return null
+          }
+
+          /**
+           * 拖动的起点：认出这一行是哪条记录。
+           *
+           * 宿主自己的 dragstart 已经写过 `text/plain` 并设置了拖动意图，这里只
+           * 旁听，不阻止也不改写宿主的拖动。载荷在这里一次算完，落点时不再查任何
+           * 异步数据，插入用的 span 也就不会在等待期间失效。取不到载荷时把原因
+           * 记下来，让提示条有话说。
+           */
+          const onDragStart = (event) => {
+            rowDrag.current = null
+            armed.current = null
+            const target = event.target
+            if (!(target instanceof Element)) return
+            const row = target.closest('[data-row-key]')
+            if (row === null) return
+            rowDrag.current = dragOfKey(row.getAttribute('data-row-key') ?? '')
+          }
+
+          /**
+           * 拖动中的每一次移动都重算提示。
+           *
+           * 不用 dragenter/dragleave 判断进出：它们在子元素之间也会成对触发，提示
+           * 会闪一下。dragover 一直在重复，用它当唯一依据就够。
+           */
+          const onDragOver = (event) => {
+            const drag = rowDrag.current
+            const zone = zoneOf(event.target, sessionId)
+            if (zone === 'out') {
+              armed.current = null
+              show(null)
+              return
+            }
+            if (drag !== null) {
+              if (zone === 'card') {
+                event.preventDefault()
+                armed.current = drag
+                show(hintFor(drag))
+                return
+              }
+              // 正文上空不是落点：不抢宿主的拖动，只说明该往哪里放。
+              armed.current = null
+              show(columnHintFor(drag))
+              return
+            }
+            // 没认出这一行，但看起来确实是从侧栏拖过来的：只给一句通用提示。
+            if (zone !== 'card' || !looksLikeRowDrag(event.dataTransfer)) {
+              armed.current = null
+              show(null)
+              return
+            }
+            event.preventDefault()
+            armed.current = null
+            show({ kind: 'session', level: 'info', text: tr('hint.dropRow') })
+          }
+
+          const onDrop = (event) => {
+            const key = rowKeyOfTransfer(event.dataTransfer)
+            const transferred = key === null ? null : dragOfKey(key)
+            const current = rowDrag.current
+            // 落点上的那份数据最权威；dragstart 算好的载荷只有在它也认得出时才算数。
+            const drag = current !== null && current.payload !== null ? current : (transferred ?? current)
+            const zone = zoneOf(event.target, sessionId)
+            armed.current = null
+            rowDrag.current = null
+            show(null)
+            if (zone !== 'card' || drag === null) return
+            event.preventDefault()
+            settle(drag)
+          }
+
+          /**
+           * 兜底：`drop` 没送到时用 `dragend` 补一次。
+           *
+           * 宿主的排序逻辑同样在 `dragend` 里提交最后一个标记，因为松开的位置可能
+           * 落在列表之外，而 `drop` 不保证送到。我们照同一条路走：只要松开前最后
+           * 一次 `dragover` 确实停在卡片上，这一次就算数。用 `dropEffect` 区分
+           * 「松手」和「按 Esc 取消」：取消时它是 `none`。
+           */
+          const onDragEnd = (event) => {
+            const drag = armed.current
+            armed.current = null
+            rowDrag.current = null
+            show(null)
+            if (drag === null) return
+            const effect = event?.dataTransfer?.dropEffect
+            if (effect === 'none') return
+            settle(drag)
+          }
+
+          /**
+           * 一律用捕获阶段。
+           *
+           * React 把合成事件挂在根容器上，行为组件里只要有一处 `stopPropagation`，
+           * 冒泡到 `document` 的拖动事件就没了。捕获阶段在目标之前跑，谁都拦不住，
+           * 所以拖动这件事只看得到、不会漏。宿主的排序逻辑靠 `dragend` 收尾，我们用
+           * 捕获同样是先手。
+           */
+          document.addEventListener('dragstart', onDragStart, true)
+          document.addEventListener('dragover', onDragOver, true)
+          document.addEventListener('drop', onDrop, true)
+          window.addEventListener('dragend', onDragEnd, true)
+          return () => {
+            document.removeEventListener('dragstart', onDragStart, true)
+            document.removeEventListener('dragover', onDragOver, true)
+            document.removeEventListener('drop', onDrop, true)
+            window.removeEventListener('dragend', onDragEnd, true)
+            rowDrag.current = null
+            armed.current = null
+            show(null)
+          }
+        }, [sessionId, enabled, tr, inputActions, show])
+
+        if (hint === null) return null
+        return h('div', {
+          className: 'omd-drop',
+          'data-level': hint.level,
+          role: 'status',
+          'aria-live': 'polite',
+        },
+          h(DragHintIcon, { kind: hint.kind }),
+          h('span', { className: 'omd-dropText' }, hint.text))
+      }
+
+      ctx.slots.inject(DOCK_SLOT, () => ctx.slots.register({
+        name: DOCK_SLOT,
+        id: 'oh-my-dsh.drag-reference',
+        // 这一槽位的内存条目按 order 从小到大自上往下排，所以取一个比候选条与历史条
+        // 都大的值，让提示条贴在输入框卡片上沿。
+        order: 50,
+        locale: DRAG_REFERENCE_NS,
+        inject: () => ({ configForm: configFormOf(ctx) }),
+      }, DragReferenceDock))
+
+      // 设置页由 registerUi 统一注册；这里只交出本功能的文案。
+      return { t: fallback }
+    }
+    //#endregion
+
     //#region 合并后的设置页
     const PAGE_NS = 'oh-my-dsh.page'
     const pageZh = {
@@ -2431,7 +3139,7 @@ window.__ModuleLoader__.load({
      * 板块头就是功能开关；功能关掉时正文折叠（开关仍留在头上，随时能再打开）。
      * 正文保持挂载、用 grid 行高做过渡，所以收起再展开不会丢草稿。
      */
-    function OhMyDshSettings({ getForm, peak, candidates, history, t }) {
+    function OhMyDshSettings({ getForm, peak, candidates, history, dragReference, t }) {
       const form = typeof getForm === 'function' ? getForm() : undefined
       const snapshot = form?.getSnapshot?.()
       const writable = snapshot?.status === 'ready' && snapshot?.writable === true
@@ -2439,6 +3147,7 @@ window.__ModuleLoader__.load({
       const candidatesOn = useSectionEnabled(form, 'candidates')
       const historyOn = useSectionEnabled(form, 'history')
       const creationOn = useSectionEnabled(form, 'sessionCreation')
+      const dragOn = useSectionEnabled(form, 'dragReference')
       const [pending, setPending] = React.useState(null)
       const [failure, setFailure] = React.useState(null)
 
@@ -2475,6 +3184,17 @@ window.__ModuleLoader__.load({
           notWritable: history.t('settings.notWritable'),
           saveFailed: error => format(history.t('settings.saveFailed'), { error }),
           body: h(history.Settings, { getForm: () => form, t: history.t }),
+        },
+        {
+          key: 'dragReference',
+          on: dragOn,
+          title: dragReference.t('settings.title'),
+          offHint: dragReference.t('settings.enabledHint'),
+          labelOn: t('on'),
+          labelOff: t('off'),
+          notWritable: t('readOnly'),
+          saveFailed: error => format(t('saveFailed'), { error }),
+          body: h('p', { className: 'omd-setIntro' }, dragReference.t('settings.description')),
         },
         {
           key: 'sessionCreation',
@@ -2543,13 +3263,14 @@ window.__ModuleLoader__.load({
 
     //#region 合并后的注册
     /**
-     * 三个功能各自的界面注册，最后合成唯一一页设置。
+     * 各功能自己的界面注册，最后合成唯一一页设置。
      * @param ctx 已激活 `remote.ohMyDsh` 的浏览器侧上下文。
      */
     function registerUi(ctx) {
       const peak = registerPeakValley(ctx)
       const candidates = registerCandidates(ctx)
       const history = registerHistory(ctx)
+      const dragReference = registerDragReference(ctx)
 
       ctx.effect(
         () => ctx.locale.register(PAGE_NS, { zh: pageZh, en: pageEn }),
@@ -2564,7 +3285,7 @@ window.__ModuleLoader__.load({
         order: 35,
         label: () => t('title'),
         locale: PAGE_NS,
-        inject: () => ({ getForm: () => configFormOf(ctx), peak, candidates, history, t }),
+        inject: () => ({ getForm: () => configFormOf(ctx), peak, candidates, history, dragReference, t }),
       }, OhMyDshSettings))
       ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
         name: 'settings.section.icon',

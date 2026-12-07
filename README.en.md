@@ -5,6 +5,7 @@ OhMyDSH brings four features to DSH.
 - **Peak/valley routing** — swap the session's model seat to a per-window route inside configured hours, and to an off-peak route outside them.
 - **Prompt candidates** — after a turn ends, ask the current model for a few one-click next prompts.
 - **Input history** — with an empty draft, press ↑ to walk back through the messages you already sent, ↓ to walk forward.
+- **Drag to reference** — drag a sidebar session or workspace row onto the composer and it lands as a reference chip.
 - **Session creation** — ask your agent to start a separate conversation with a task. Open it from the sidebar to continue.
 
 All settings live on one OhMyDSH page, with a switch for each feature.
@@ -14,6 +15,7 @@ All settings live on one OhMyDSH page, with a switch for each feature.
 | Peak/valley | Swaps the model seat per time window | Chip on the right of the composer; Settings → OhMyDSH → Peak/valley | Chip (per session) + the section's capsule switch |
 | Prompt candidates | Suggests next prompts after a turn | Bar above the composer; Settings → OhMyDSH → Prompt candidates | The section's capsule switch |
 | Input history | ↑ / ↓ recall sent messages; Esc dismisses, Enter sends | Keyboard only; Settings → OhMyDSH → Input history | The section's capsule switch |
+| Drag to reference | Drags a sidebar row onto the composer as a reference | A hint line above the composer; Settings → OhMyDSH → Drag to reference | The section's capsule switch |
 | Session creation | Starts a user-visible conversation with an initial task | The `create_session` agent tool and the DSH sidebar | Settings → OhMyDSH → Session creation |
 
 ## Install
@@ -71,6 +73,10 @@ In a grouped sidebar, look under the destination workspace. **Last updated** sho
 The `create_session` tool takes a required `prompt` and an optional `title` and `workspace`. The title defaults to the opening words of the prompt. The conversation inherits the current directory, model, agent preset and permissions. When the user names another registered project, the tool accepts its exact name, path or ID and starts at that project's root. Moving write access outside the current sandbox requires DSH approval.
 
 Creation requires an ordinary conversation and a turn initiated by its user. Subagents, plan mode and guest turns cannot start a conversation. The result includes the title, `sessionId` and whether the initial task was submitted (`started`). Turning the feature off stops new creations.
+## Dragging a session or workspace into a message
+
+Drag a session row or a workspace row from the sidebar onto the composer. While the pointer is over the composer area a hint line above it says what will land, and releasing inserts a reference chip:
+Releasing counts when the drag last stopped over the composer, even if the browser never delivered the `drop` event; pressing Esc to cancel inserts nothing. Because a workspace or session row stays a reference target from the moment the drag starts, the hint line always names the row you are holding. The chip goes in at the caret (or at the end of the selection, which is left untouched), and copying the draft yields the reference text. Which row you dragged is decided when the drag starts; if the draft changed before you released, the plugin asks you to drag again instead of guessing. Referencing the current conversation is refused, a message may carry at most three session references, and a composer that is busy sending refuses drops until the turn is accepted.
 
 ## Migrating from the three plugins
 

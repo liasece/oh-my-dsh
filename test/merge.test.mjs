@@ -4,9 +4,9 @@
  * 这里不重复各功能的细节（那些在 peak-valley-* 与 history 的用例里），
  * 只守合并本身容易漏掉的东西：
  *   - 模块 id 与 inject 列表覆盖三个功能的需求；
- *   - 三个功能各自占的槽位 id、顺序与所属槽位；
- *   - 两个 Remote 方法挂在同一个 `ohMyDsh` 服务上；
- *   - 四份字典都注册了，设置页才会显示成中文；
+ *   - 各功能各自占的槽位 id、顺序与所属槽位；
+ *   - 四个 Remote 方法挂在同一个 `ohMyDsh` 服务上；
+ *   - 每份字典都注册了，设置页才会显示成中文；
  *   - 功能开关真的能挡住行为（输入历史与提示词候选各一条）。
  */
 import assert from 'node:assert/strict'
@@ -153,13 +153,20 @@ test('合并后：一个模块、一次挂载、两个 Remote 方法', async () 
   assert.equal(spec.methods['ohMyDsh/history'].service, 'ohMyDsh')
 })
 
-test('合并后：三个功能各自的槽位都在，设置合成一页', async () => {
+test('合并后：各功能的槽位都在，设置合成一页', async () => {
   const exports = loadClient()
   const { slots, dictionaries } = await applyClient(exports)
 
-  const dock = [...slots.values()].filter((entry) => entry.options.name === 'conversation.input.dock')
-  assert.deepEqual(dock.map((entry) => entry.options.id), ['oh-my-dsh.candidates', 'oh-my-dsh.history'], '候选在上、历史在下')
-  assert.deepEqual(dock.map((entry) => entry.options.order), [30, 40])
+  // 槽位渲染按 order 排，注册先后只是实现细节；这里也按 order 比，比的是用户看到的顺序。
+  const dock = [...slots.values()]
+    .filter((entry) => entry.options.name === 'conversation.input.dock')
+    .sort((left, right) => left.options.order - right.options.order)
+  assert.deepEqual(
+    dock.map((entry) => entry.options.id),
+    ['oh-my-dsh.candidates', 'oh-my-dsh.history', 'oh-my-dsh.drag-reference'],
+    '候选在上、历史在下、拖动提示贴着输入框',
+  )
+  assert.deepEqual(dock.map((entry) => entry.options.order), [30, 40, 50])
 
   const right = slots.get('conversation.input.right#oh-my-dsh.peak-valley-toggle')
   assert.ok(right !== undefined, '输入框右侧应有峰谷动态开关')
@@ -172,7 +179,14 @@ test('合并后：三个功能各自的槽位都在，设置合成一页', async
   const icons = [...slots.values()].filter((entry) => entry.options.name === 'settings.section.icon')
   assert.deepEqual(icons.map((entry) => entry.options.id), ['oh-my-dsh'], '唯一一页配唯一一个导航图标')
 
-  for (const ns of ['oh-my-dsh.page', 'oh-my-dsh.peak-valley', 'oh-my-dsh.candidates', 'oh-my-dsh.history']) {
+  const namespaces = [
+    'oh-my-dsh.page',
+    'oh-my-dsh.peak-valley',
+    'oh-my-dsh.candidates',
+    'oh-my-dsh.history',
+    'oh-my-dsh.drag-reference',
+  ]
+  for (const ns of namespaces) {
     assert.ok(dictionaries.has(ns), `应注册 ${ns} 的字典`)
     assert.ok(Object.keys(dictionaries.get(ns).zh).length > 0)
     assert.ok(Object.keys(dictionaries.get(ns).en).length > 0)

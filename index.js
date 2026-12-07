@@ -4,6 +4,7 @@ import * as peakValley from './lib/peak-valley/index.js'
 import * as candidates from './lib/candidates/index.js'
 import * as history from './lib/history/index.js'
 import * as sessionCreation from './lib/session-creation/index.js'
+import * as dragReferenceSection from './lib/drag-reference/config.js'
 import { registerService } from './lib/service.js'
 
 const [{ default: Schema }] = await Promise.all([importShipped('@deepseek-ai/schemastery')])
@@ -17,6 +18,7 @@ export const Config = Schema.object({
   candidates: candidates.Config,
   history: history.Config,
   sessionCreation: sessionCreation.Config,
+  dragReference: dragReferenceSection.Config,
 })
 
 /**
