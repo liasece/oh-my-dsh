@@ -3103,6 +3103,9 @@ window.__ModuleLoader__.load({
       sessionCreationTitle: '会话创建',
       sessionCreationDescription: '你可以让 agent 新开一个会话并交给它第一条任务。打开侧栏里的新会话即可继续对话。',
       sessionCreationOff: '已关闭会话创建。已有会话仍可继续使用。',
+      sessionMessagingTitle: '会话消息',
+      sessionMessagingDescription: '一个会话可以给另一个独立会话发消息，收件方也能回话。中继链最多 8 跳、单个回合最多 4 条，之后需要你在目标会话里接手。',
+      sessionMessagingOff: '已关闭会话消息。已有会话不受影响。',
       on: '已开启',
       off: '已关闭',
       saveFailed: '保存失败：{error}',
@@ -3114,6 +3117,9 @@ window.__ModuleLoader__.load({
       sessionCreationTitle: 'Session creation',
       sessionCreationDescription: 'Ask your agent to start a separate conversation with a task. Open the new conversation in the sidebar to continue.',
       sessionCreationOff: 'Session creation is off. You can still use existing conversations.',
+      sessionMessagingTitle: 'Session messages',
+      sessionMessagingDescription: 'One conversation can message another independent conversation, and the receiver can answer. A relay chain stops after 8 hops (4 messages per turn) and asks you to continue it.',
+      sessionMessagingOff: 'Session messages are off. Existing conversations are unaffected.',
       on: 'On',
       off: 'Off',
       saveFailed: 'Could not save ({error})',
@@ -3147,6 +3153,7 @@ window.__ModuleLoader__.load({
       const candidatesOn = useSectionEnabled(form, 'candidates')
       const historyOn = useSectionEnabled(form, 'history')
       const creationOn = useSectionEnabled(form, 'sessionCreation')
+      const messagingOn = useSectionEnabled(form, 'sessionMessaging')
       const dragOn = useSectionEnabled(form, 'dragReference')
       const [pending, setPending] = React.useState(null)
       const [failure, setFailure] = React.useState(null)
@@ -3206,6 +3213,17 @@ window.__ModuleLoader__.load({
           notWritable: t('readOnly'),
           saveFailed: error => format(t('saveFailed'), { error }),
           body: h('p', { className: 'omd-setIntro' }, t('sessionCreationDescription')),
+        },
+        {
+          key: 'sessionMessaging',
+          on: messagingOn,
+          title: t('sessionMessagingTitle'),
+          offHint: t('sessionMessagingOff'),
+          labelOn: t('on'),
+          labelOff: t('off'),
+          notWritable: t('readOnly'),
+          saveFailed: error => format(t('saveFailed'), { error }),
+          body: h('p', { className: 'omd-setIntro' }, t('sessionMessagingDescription')),
         },
       ]
 

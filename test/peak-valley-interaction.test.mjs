@@ -120,6 +120,11 @@ async function collect(exports, { remote, configForms, shortcuts } = {}) {
           selectModel: async () => ({ ok: true, value: {} }),
           modelCatalog: async () => ({ ok: true, value: { groups: CATALOG } }),
         },
+        // 设置页的工作区板块挂载时就要读列表；默认空列表，用例可覆盖。
+        ohMyDsh: {
+          workspaces: async () => ({ ok: true, value: { available: true, enabled: true, workspaces: [] } }),
+          moveWorkspace: async () => ({ ok: true, value: { ok: true, moved: [], skipped: [] } }),
+        },
       }),
     },
     // 合并后的 apply 在 mount 之后用 ctx.inject 等 remote.ohMyDsh；替身直接同步回调。
@@ -633,7 +638,7 @@ test('设置页：写入落地前的配置推送不会把刚改的值冲掉', as
 
 /** 各功能共用的可写表单，写入后通知订阅者。 */
 function fakePageForm({ enabled } = {}) {
-  const state = { peakValley: true, candidates: true, history: true, sessionCreation: true, ...enabled }
+  const state = { peakValley: true, candidates: true, history: true, sessionCreation: true, sessionMessaging: true, ...enabled }
   const listeners = new Set()
   const writes = []
   const snapshot = () => ({
@@ -655,6 +660,7 @@ function fakePageForm({ enabled } = {}) {
       },
       history: { enabled: { get: () => state.history }, limit: { get: () => 100 } },
       sessionCreation: { enabled: { get: () => state.sessionCreation } },
+      sessionMessaging: { enabled: { get: () => state.sessionMessaging } },
     },
   })
   return {

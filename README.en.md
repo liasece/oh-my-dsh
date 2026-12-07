@@ -73,6 +73,11 @@ In a grouped sidebar, look under the destination workspace. **Last updated** sho
 The `create_session` tool takes a required `prompt` and an optional `title` and `workspace`. The title defaults to the opening words of the prompt. The conversation inherits the current directory, model, agent preset and permissions. When the user names another registered project, the tool accepts its exact name, path or ID and starts at that project's root. Moving write access outside the current sandbox requires DSH approval.
 
 Creation requires an ordinary conversation and a turn initiated by its user. Subagents, plan mode and guest turns cannot start a conversation. The result includes the title, `sessionId` and whether the initial task was submitted (`started`). Turning the feature off stops new creations.
+
+## Messaging another conversation
+
+In conversation A, say "Ask the Documentation review conversation whether the README install steps are updated." A's agent calls `message_session` to deliver that sentence to the other conversation. The receiver gets an ordinary message marked as coming from A (not from the user), can act on it, and can answer. The answer goes back through `message_session` as well.
+Only a turn started by the conversation's own user can open a message. If the current turn was started by a message from another conversation, the agent may only reply to that sender. A relay chain stops after 8 hops: past that the tool refuses and asks you to continue in the target conversation, so two conversations cannot burn model quota on each other forever. One turn can send at most 4 messages; the rest wait for a later turn. Plan mode, guest turns and subagent sessions cannot use the tool.
 ## Dragging a session or workspace into a message
 
 Drag a session row or a workspace row from the sidebar onto the composer. While the pointer is over the composer area a hint line above it says what will land, and releasing inserts a reference chip:
