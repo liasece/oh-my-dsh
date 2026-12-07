@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "OhMyDSH",
-    "description": "Manage peak/valley routing, prompt candidates, input history and session creation on one settings page."
+    "description": "Manage peak/valley routing, prompt candidates, input history, drag-to-reference, session creation, session messages and project directory moves on one settings page."
   }
 }

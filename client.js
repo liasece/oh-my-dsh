@@ -137,8 +137,68 @@ window.__ModuleLoader__.load({
       },
       required: ['messages'],
     }
+    const WORKSPACES_RESULT_JSON = {
+      type: 'object',
+      properties: {
+        available: { type: 'boolean', description: '当前部署是否提供工作区注册表与可写的域表。' },
+        enabled: { type: 'boolean', description: '设置页里这一项是否开启。' },
+        code: { type: 'string', description: '不可用时的原因码。' },
+        message: { type: 'string', description: '不可用时的说明。' },
+        workspaces: {
+          type: 'array',
+          description: '已登记的工作区；最近创建的在前。',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              title: { type: 'string' },
+              path: { type: 'string' },
+              sessionCount: { type: 'number', description: '登记在这个工作区里的会话数。' },
+              liveCount: { type: 'number', description: '其中有会话正在运行的数量；大于 0 时不能迁移。' },
+            },
+            required: ['id', 'title', 'path', 'sessionCount'],
+          },
+        },
+      },
+      required: ['available', 'enabled', 'workspaces'],
+    }
+    const MOVE_REQUEST_JSON = {
+      type: 'object',
+      properties: {
+        workspaceId: { type: 'string', description: '要迁移的工作区。' },
+        targetPath: { type: 'string', description: '新的项目目录绝对路径，必须已经存在。' },
+      },
+      required: ['workspaceId', 'targetPath'],
+    }
+    const MOVE_RESULT_JSON = {
+      type: 'object',
+      properties: {
+        ok: { type: 'boolean', description: '是否完成迁移。' },
+        code: { type: 'string' },
+        message: { type: 'string' },
+        workspaceId: { type: 'string' },
+        title: { type: 'string' },
+        fromPath: { type: 'string' },
+        toPath: { type: 'string' },
+        moved: { type: 'array', items: { type: 'string' } },
+        skipped: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { id: { type: 'string' }, reason: { type: 'string' } },
+            required: ['id', 'reason'],
+          },
+        },
+        bytes: { type: 'number' },
+        backupDir: { type: 'string' },
+        reindexed: { type: 'boolean' },
+      },
+      required: ['ok'],
+    }
+
     let candidatesRequest, strictCandidatesRequest, candidatesResult
     let historyRequest, strictHistoryRequest, historyResult
+    let workspacesResult, moveRequest, strictMoveRequest, moveResult
     const TYPERT_REMOTE = createTypertRemoteInfo({
       package: PACKAGE,
       methods: {
@@ -199,6 +259,73 @@ window.__ModuleLoader__.load({
             create: () => (historyResult ??= z.object({ messages: z.array(z.string()) })),
             description: '用户消息文本，最早的一条在前；没有历史时是空数组。',
             jsonSchema: HISTORY_RESULT_JSON,
+          },
+        },
+        'ohMyDsh/workspaces': {
+          service: 'ohMyDsh',
+          description: '列出工作区及其目录、会话数，供设置页的目录操作使用。',
+          invocation: { kind: 'direct' },
+          parameters: [],
+          result: {
+            mode: 'strict',
+            typeSymbol: `${PACKAGE}#ohMyDsh/workspaces:result`,
+            create: () => (workspacesResult ??= z.object({
+              available: z.boolean(),
+              enabled: z.boolean(),
+              code: z.string().optional(),
+              message: z.string().optional(),
+              workspaces: z.array(z.object({
+                id: z.string(),
+                title: z.string(),
+                path: z.string(),
+                sessionCount: z.number(),
+                liveCount: z.number().optional(),
+              })),
+            })),
+            description: '工作区列表；有会话正在运行的工作区带上 liveCount。',
+            jsonSchema: WORKSPACES_RESULT_JSON,
+          },
+        },
+        'ohMyDsh/moveWorkspace': {
+          service: 'ohMyDsh',
+          description: '把一个工作区的项目目录改到新路径，并把它的全部会话迁移过去。',
+          invocation: { kind: 'direct' },
+          parameters: [{
+            name: 'request',
+            description: '工作区与目标目录。',
+            source: 'json',
+            codec: {
+              mode: 'strict',
+              typeSymbol: `${PACKAGE}/types#MoveWorkspaceRequest`,
+              create: () => (moveRequest ??= z.object({ workspaceId: z.string(), targetPath: z.string() })),
+              jsonSchema: { ...MOVE_REQUEST_JSON, additionalProperties: true },
+            },
+            strictCodec: {
+              mode: 'strict',
+              typeSymbol: `${PACKAGE}/types#MoveWorkspaceRequest`,
+              create: () => (strictMoveRequest ??= z.strictObject({ workspaceId: z.string(), targetPath: z.string() })),
+              jsonSchema: { ...MOVE_REQUEST_JSON, additionalProperties: false },
+            },
+          }],
+          result: {
+            mode: 'strict',
+            typeSymbol: `${PACKAGE}#ohMyDsh/moveWorkspace:result`,
+            create: () => (moveResult ??= z.object({
+              ok: z.boolean(),
+              code: z.string().optional(),
+              message: z.string().optional(),
+              workspaceId: z.string().optional(),
+              title: z.string().optional(),
+              fromPath: z.string().optional(),
+              toPath: z.string().optional(),
+              moved: z.array(z.string()).optional(),
+              skipped: z.array(z.object({ id: z.string(), reason: z.string() })).optional(),
+              bytes: z.number().optional(),
+              backupDir: z.string().optional(),
+              reindexed: z.boolean().optional(),
+            })),
+            description: '迁移报告；ok 为 false 时带原因码，工作区保持原样。',
+            jsonSchema: MOVE_RESULT_JSON,
           },
         },
       },
@@ -2435,6 +2562,279 @@ window.__ModuleLoader__.load({
       return { t: fallback, Settings: HistorySettings }
     }
 
+    //#region 工作区目录：文案与设置板块
+    const WORKSPACE_NS = 'oh-my-dsh.workspace'
+    const workspaceZh = {
+      'title': '工作区目录',
+      'intro': '项目文件夹可以换位置。这里把工作区改到新目录，并把它的全部会话记录一起迁过去；原来那份留在备份里，随时能找回。',
+      'offHint': '关掉后这一项不显示。已有工作区与会话不受影响。',
+      'loading': '正在读取工作区…',
+      'empty': '还没有登记过工作区。在侧栏新建或打开一个项目后，这里就会出现。',
+      'loadFailed': '读取工作区失败：{error}',
+      'unavailable': '当前部署没有提供工作区注册表，无法修改工作区目录。',
+      'sessionCount': '{n} 个会话',
+      'liveCount': '有 {n} 个会话正在运行',
+      'idle': '没有会话在运行',
+      'change': '修改目标目录',
+      'newPath': '新目录',
+      'pathPlaceholder': '/Users/you/src/your-project',
+      'browse': '选择目录…',
+      'formHint': '只改 DSH 记录的目录和会话归属，不会移动磁盘上的项目文件夹；目标目录必须已经存在。',
+      'cancel': '取消',
+      'confirm': '开始迁移',
+      'moving': '迁移中…',
+      'emptyPath': '先填写一个已经存在的绝对路径。',
+      'pickFailed': '打不开目录选择器：{error}',
+      'doneTitle': '已把 {n} 个会话迁到',
+      'movedZero': '已改到新目录，这个工作区没有会话记录需要搬运',
+      'backupAt': '原记录备份：{dir}',
+      'restart': '重启 DSH 后，侧栏与历史索引会按新目录重建。',
+      'skipped': '另有 {n} 个会话因为目标目录已有同 id 记录没有迁移，原记录还在备份里。',
+      'again': '再改一个',
+      'refresh': '重新读取',
+      'code.disabled': '这项功能已在设置里关闭。',
+      'code.unavailable': '当前部署不支持修改工作区目录。',
+      'code.unknown-workspace': '找不到这个工作区，可能已经被删除。',
+      'code.target-missing': '目标目录不存在，先创建它再迁移。',
+      'code.target-relative': '请填写绝对路径。',
+      'code.target-not-directory': '目标路径不是目录。',
+      'code.target-same': '目标目录就是这个工作区当前的目录。',
+      'code.target-owned': '这个目录已经属于另一个工作区。',
+      'code.live-sessions': '这个工作区里还有会话正在运行，关掉它们再迁移。',
+      'code.io': '迁移失败：{message}',
+    }
+    const workspaceEn = {
+      'title': 'Project directory',
+      'intro': 'A project can live somewhere else. Point its workspace at a new directory here and every conversation moves with it; the old copy stays in a backup you can restore.',
+      'offHint': 'When off, this section is hidden. Existing projects and conversations are unaffected.',
+      'loading': 'Reading projects…',
+      'empty': 'No projects registered yet. Open or create one in the sidebar and it shows up here.',
+      'loadFailed': 'Could not read projects: {error}',
+      'unavailable': 'This deployment serves no project registry, so project directories cannot be changed here.',
+      'sessionCount': '{n} conversations',
+      'liveCount': '{n} running now',
+      'idle': 'nothing running',
+      'change': 'Change directory',
+      'newPath': 'New directory',
+      'pathPlaceholder': '/Users/you/src/your-project',
+      'browse': 'Choose…',
+      'formHint': 'Only the directory DSH records and the conversations move; the project folder itself is not moved. The new directory must already exist.',
+      'cancel': 'Cancel',
+      'confirm': 'Move conversations',
+      'moving': 'Moving…',
+      'emptyPath': 'Enter an absolute path that already exists.',
+      'pickFailed': 'Could not open the directory picker: {error}',
+      'doneTitle': 'Moved {n} conversations to',
+      'movedZero': 'Directory changed; this project had no conversation logs to move',
+      'backupAt': 'Old logs kept at {dir}',
+      'restart': 'Restart DSH so the sidebar and history index rebuild on the new path.',
+      'skipped': '{n} conversations stayed put because the new directory already holds a session with the same id; their old logs are in the backup.',
+      'again': 'Change another',
+      'refresh': 'Reload',
+      'code.disabled': 'This feature is switched off in settings.',
+      'code.unavailable': 'This deployment cannot change project directories.',
+      'code.unknown-workspace': 'That project no longer exists.',
+      'code.target-missing': 'The new directory does not exist. Create it first.',
+      'code.target-relative': 'Enter an absolute path.',
+      'code.target-not-directory': 'That path is not a directory.',
+      'code.target-same': 'That is already this project\u2019s directory.',
+      'code.target-owned': 'Another project already uses that directory.',
+      'code.live-sessions': 'Conversations in this project are still open. Close them, then move it.',
+      'code.io': 'Move failed: {message}',
+    }
+
+    /** 把拒绝原因码翻成一句人话；未知码退回宿主给的说明。 */
+    function moveFailureText(tr, outcome) {
+      const key = `code.${outcome.code ?? 'io'}`
+      const text = tr(key)
+      return text === key ? (outcome.message ?? tr('code.io')) : text
+    }
+
+    /**
+     * 工作区列表 + 改目录。
+     *
+     * 迁移不是「改一个字段」：它同时搬会话目录、改每条日志头部的 cwd、改工作区
+     * 记录，并在宿主里重建索引。界面因此把动作拆成「选中 → 填新目录 → 确认 →
+     * 结果」，确认前不写任何东西；失败只报原因，工作区保持原样。
+     *
+     * 有会话正在运行的工作区直接禁掉入口：那些会话的写句柄还指着旧路径，搬走
+     * 只会让它们在重启后无处可写。
+     */
+    function registerWorkspace(ctx) {
+      ctx.effect(() => ctx.locale.register(WORKSPACE_NS, { zh: workspaceZh, en: workspaceEn }), 'oh-my-dsh: workspace dictionaries')
+      const fallback = ctx.locale.bind(WORKSPACE_NS)
+      /** 目录选择器由工作区界面提供；没有就只留手填。 */
+      const picker = () => (typeof ctx.get === 'function' ? ctx.get('uiWorkspace') : undefined)
+
+      function WorkspaceSettings(props) {
+        const tr = typeof props.t === 'function' ? props.t : fallback
+        const [view, setView] = React.useState({ status: 'loading' })
+        const [editing, setEditing] = React.useState(null)
+        const [draft, setDraft] = React.useState('')
+        const [busy, setBusy] = React.useState(false)
+        const [problem, setProblem] = React.useState(null)
+        const [result, setResult] = React.useState(null)
+        const alive = React.useRef(true)
+        React.useEffect(() => () => { alive.current = false }, [])
+
+        // 宿主与浏览器端可能短暂不同步（插件先更新、DSH 还没重启）。缺方法时
+        // 显示「不支持」，不要让整个设置页白屏。
+        const service = ctx.remote?.ohMyDsh
+
+        const load = React.useCallback(() => {
+          if (typeof service?.workspaces !== 'function') {
+            setView({ status: 'ready', available: false })
+            return
+          }
+          setView(current => (current.status === 'ready' ? current : { status: 'loading' }))
+          service.workspaces().then(outcome => {
+            if (!alive.current) return
+            if (outcome.ok === false) {
+              setView({ status: 'error', message: String(outcome.error?.message ?? outcome.error) })
+              return
+            }
+            setView({ status: 'ready', ...outcome.value })
+          }, error => {
+            if (alive.current) setView({ status: 'error', message: String(error?.message ?? error) })
+          })
+        }, [])
+
+        React.useEffect(() => { load() }, [load])
+
+        const start = (workspace) => {
+          setResult(null)
+          setProblem(null)
+          setDraft('')
+          setEditing(workspace.id)
+        }
+
+        const pick = () => {
+          const chooser = picker()
+          if (typeof chooser?.pickDirectory !== 'function') return
+          setProblem(null)
+          Promise.resolve(chooser.pickDirectory()).then(path => {
+            if (alive.current && typeof path === 'string' && path !== '') setDraft(path)
+          }, error => {
+            if (alive.current) setProblem(format(tr('pickFailed'), { error: error?.message ?? String(error) }))
+          })
+        }
+
+        const submit = () => {
+          const path = draft.trim()
+          if (path === '' || busy) {
+            setProblem(tr('emptyPath'))
+            return
+          }
+          if (typeof service?.moveWorkspace !== 'function') {
+            setProblem(tr('code.unavailable'))
+            return
+          }
+          setBusy(true)
+          setProblem(null)
+          service.moveWorkspace({ workspaceId: editing, targetPath: path }).then(outcome => {
+            if (!alive.current) return
+            setBusy(false)
+            if (outcome.ok === false) {
+              setProblem(moveFailureText(tr, outcome.error ?? {}))
+              return
+            }
+            const report = outcome.value ?? {}
+            if (report.ok === false) {
+              setProblem(moveFailureText(tr, report))
+              return
+            }
+            setResult(report)
+            setEditing(null)
+            setDraft('')
+            // 宿主没能重建内存索引时，列表还是旧路径，刷新只会显示过时数据。
+            if (report.reindexed !== false) load()
+          }, error => {
+            if (!alive.current) return
+            setBusy(false)
+            setProblem(format(tr('code.io'), { message: error?.message ?? String(error) }))
+          })
+        }
+
+        const rows = view.status === 'ready' && Array.isArray(view.workspaces) ? view.workspaces : []
+
+        return h('div', { className: 'omd-ws' },
+          h('p', { className: 'omd-setIntro' }, tr('intro')),
+          view.status === 'loading' ? h('p', { className: 'omd-setMsg omd-setNote' }, tr('loading')) : null,
+          view.status === 'error'
+            ? h('div', { className: 'omd-wsError' },
+              h('p', { className: 'omd-setMsg omd-setError', role: 'alert' }, format(tr('loadFailed'), { error: view.message })),
+              h('button', { className: 'omd-btn', type: 'button', onClick: load }, tr('refresh')))
+            : null,
+          view.status === 'ready' && view.available === false
+            ? h('p', { className: 'omd-setMsg omd-setNote' }, view.message ?? tr('unavailable'))
+            : null,
+          result === null ? null : h('div', { className: 'omd-wsResult', role: 'status' },
+            h('div', { className: 'omd-wsResultTitle' },
+              result.moved?.length > 0
+                ? `${format(tr('doneTitle'), { n: result.moved.length })} `
+                : `${tr('movedZero')} `,
+              h('code', null, result.toPath)),
+            result.backupDir ? h('div', { className: 'omd-wsResultLine' }, format(tr('backupAt'), { dir: result.backupDir })) : null,
+            result.skipped?.length > 0 ? h('div', { className: 'omd-wsResultLine' }, format(tr('skipped'), { n: result.skipped.length })) : null,
+            result.reindexed === false ? h('div', { className: 'omd-wsResultLine omd-wsWarn' }, tr('restart')) : null,
+            h('div', { className: 'omd-wsResultActions' },
+              h('button', { className: 'omd-btn', type: 'button', onClick: () => { setResult(null); load() } }, tr('refresh')))),
+          h('ul', { className: 'omd-wsList' },
+            rows.map(workspace => {
+              const live = typeof workspace.liveCount === 'number' ? workspace.liveCount : 0
+              const open = editing === workspace.id
+              return h('li', { key: workspace.id, className: 'omd-wsRow', 'data-open': open ? 'true' : 'false' },
+                h('div', { className: 'omd-wsHead' },
+                  h('div', { className: 'omd-wsText' },
+                    h('div', { className: 'omd-wsTitle' }, workspace.title),
+                    h('code', { className: 'omd-wsPath', title: workspace.path }, workspace.path),
+                    h('div', { className: 'omd-wsMeta' },
+                      `${format(tr('sessionCount'), { n: workspace.sessionCount })} · ${live > 0 ? format(tr('liveCount'), { n: live }) : tr('idle')}`)),
+                  h('button', {
+                    className: 'omd-btn',
+                    type: 'button',
+                    disabled: live > 0 || busy,
+                    title: live > 0 ? tr('code.live-sessions') : undefined,
+                    onClick: () => (open ? setEditing(null) : start(workspace)),
+                  }, tr('change'))),
+                open ? h('div', { className: 'omd-wsForm' },
+                  h('label', { className: 'omd-wsLabel', htmlFor: `omd-ws-path-${workspace.id}` }, tr('newPath')),
+                  h('div', { className: 'omd-wsField' },
+                    h('input', {
+                      id: `omd-ws-path-${workspace.id}`,
+                      className: 'omd-number omd-wsInput',
+                      type: 'text',
+                      spellCheck: false,
+                      autoComplete: 'off',
+                      placeholder: tr('pathPlaceholder'),
+                      value: draft,
+                      disabled: busy,
+                      onChange: event => setDraft(event.target.value),
+                      onKeyDown: event => {
+                        if (event.key === 'Enter') submit()
+                        if (event.key === 'Escape') setEditing(null)
+                      },
+                    }),
+                    typeof picker()?.pickDirectory === 'function'
+                      ? h('button', { className: 'omd-btn', type: 'button', disabled: busy, onClick: pick }, tr('browse'))
+                      : null),
+                  h('p', { className: 'omd-setHint' }, tr('formHint')),
+                  problem === null ? null : h('p', { className: 'omd-setMsg omd-setError', role: 'alert' }, problem),
+                  h('div', { className: 'omd-wsFormActions' },
+                    h('button', { className: 'omd-btn', type: 'button', disabled: busy, onClick: () => setEditing(null) }, tr('cancel')),
+                    h('button', { className: 'omd-btn omd-btnPrimary', type: 'button', disabled: busy || draft.trim() === '', onClick: submit },
+                      busy ? tr('moving') : tr('confirm')))
+                ) : null,
+              )
+            })),
+          view.status === 'ready' && rows.length === 0 ? h('p', { className: 'omd-setMsg omd-setNote' }, tr('empty')) : null,
+        )
+      }
+      // 设置页由 registerUi 统一注册；这里只交出本功能的设置内容。
+      return { t: fallback, Settings: WorkspaceSettings }
+    }
+    //#endregion
+
     //#region 拖动引用
     /**
      * 拖动引用：把侧栏的一行拖进输入框，落成一条引用。
@@ -3145,7 +3545,7 @@ window.__ModuleLoader__.load({
      * 板块头就是功能开关；功能关掉时正文折叠（开关仍留在头上，随时能再打开）。
      * 正文保持挂载、用 grid 行高做过渡，所以收起再展开不会丢草稿。
      */
-    function OhMyDshSettings({ getForm, peak, candidates, history, dragReference, t }) {
+    function OhMyDshSettings({ getForm, peak, candidates, history, workspace, dragReference, t }) {
       const form = typeof getForm === 'function' ? getForm() : undefined
       const snapshot = form?.getSnapshot?.()
       const writable = snapshot?.status === 'ready' && snapshot?.writable === true
@@ -3154,6 +3554,7 @@ window.__ModuleLoader__.load({
       const historyOn = useSectionEnabled(form, 'history')
       const creationOn = useSectionEnabled(form, 'sessionCreation')
       const messagingOn = useSectionEnabled(form, 'sessionMessaging')
+      const workspaceOn = useSectionEnabled(form, 'workspaceMove')
       const dragOn = useSectionEnabled(form, 'dragReference')
       const [pending, setPending] = React.useState(null)
       const [failure, setFailure] = React.useState(null)
@@ -3202,6 +3603,17 @@ window.__ModuleLoader__.load({
           notWritable: t('readOnly'),
           saveFailed: error => format(t('saveFailed'), { error }),
           body: h('p', { className: 'omd-setIntro' }, dragReference.t('settings.description')),
+        },
+        {
+          key: 'workspaceMove',
+          on: workspaceOn,
+          title: workspace.t('title'),
+          offHint: workspace.t('offHint'),
+          labelOn: t('on'),
+          labelOff: t('off'),
+          notWritable: t('readOnly'),
+          saveFailed: error => format(t('saveFailed'), { error }),
+          body: h(workspace.Settings, { t: workspace.t }),
         },
         {
           key: 'sessionCreation',
@@ -3288,6 +3700,7 @@ window.__ModuleLoader__.load({
       const peak = registerPeakValley(ctx)
       const candidates = registerCandidates(ctx)
       const history = registerHistory(ctx)
+      const workspace = registerWorkspace(ctx)
       const dragReference = registerDragReference(ctx)
 
       ctx.effect(
@@ -3303,7 +3716,7 @@ window.__ModuleLoader__.load({
         order: 35,
         label: () => t('title'),
         locale: PAGE_NS,
-        inject: () => ({ getForm: () => configFormOf(ctx), peak, candidates, history, dragReference, t }),
+        inject: () => ({ getForm: () => configFormOf(ctx), peak, candidates, history, workspace, dragReference, t }),
       }, OhMyDshSettings))
       ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
         name: 'settings.section.icon',

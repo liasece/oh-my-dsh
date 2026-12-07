@@ -2,7 +2,7 @@
   "name": "oh-my-dsh",
   "version": "0.1.0",
   "type": "module",
-  "description": "DSH 的峰谷模型路由、提示词候选、输入历史和 agent 会话创建，共用一页设置。",
+  "description": "DSH 的峰谷模型路由、提示词候选、输入历史、拖动引用、agent 会话创建、独立会话互发消息与工作区目录迁移，共用一页设置。",
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -11,7 +11,10 @@
     "peak-valley",
     "prompt-candidates",
     "prompt-history",
-    "session-creation"
+    "drag-reference",
+    "session-creation",
+    "session-messaging",
+    "workspace"
   ],
   "author": "liasece",
   "license": "MIT",
@@ -26,6 +29,7 @@
     "./state": "./lib/peak-valley/state.js",
     "./candidates": "./lib/candidates/candidates.js",
     "./history": "./lib/history/history.js",
+    "./workspace-move": "./lib/workspace-move/core.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
@@ -54,13 +58,14 @@
         "@deepseek-ai/dsh-client-shortcuts",
         "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-client-ui-settings",
-        "@deepseek-ai/dsh-client-ui-settings-general"
+        "@deepseek-ai/dsh-client-ui-settings-general",
+        "@deepseek-ai/dsh-client-ui-workspace"
       ]
     }
   },
   "scripts": {
     "test": "node --test --test-force-exit test/*.test.mjs",
-    "check": "node --check index.js && node --check client.js && node --check lib/shipped.js && node --check lib/remote.js && node --check lib/typert.js && node --check lib/service.js && node --check lib/peak-valley/index.js && node --check lib/candidates/index.js && node --check lib/history/index.js && node --check lib/session-creation/index.js && node --check lib/session-creation/tool.js"
+    "check": "node --check index.js && node --check client.js && node --check lib/shipped.js && node --check lib/remote.js && node --check lib/typert.js && node --check lib/service.js && node --check lib/peak-valley/index.js && node --check lib/candidates/index.js && node --check lib/history/index.js && node --check lib/drag-reference/config.js && node --check lib/workspace-move/config.js && node --check lib/session-creation/index.js && node --check lib/session-creation/tool.js && node --check lib/session-messaging/index.js && node --check lib/session-messaging/tool.js"
   },
   "peerDependencies": {
     "@deepseek-ai/schemastery": "~3.18.5"

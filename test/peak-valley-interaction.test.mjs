@@ -715,3 +715,97 @@ test('设置页：关掉一个功能时收起它的板块，再点开关就展�
 
   await ui.unmount()
 })
+
+test('设置页：工作区目录板块能列出、禁用活动中的工作区、确认后发起迁移', async () => {
+  const workspaces = [
+    { id: 'ws-old', title: '旧项目', path: '/tmp/old-project', sessionCount: 3, liveCount: 0 },
+    { id: 'ws-live', title: '在跑的项目', path: '/tmp/live-project', sessionCount: 1, liveCount: 1 },
+  ]
+  const moves = []
+  const form = fakePageForm({ enabled: { peakValley: true, candidates: true, history: true, sessionCreation: true, workspaceMove: true } })
+  const exports = loadClient()
+  const registrations = await collect(exports, {
+    configForms: { get: () => form },
+    remote: {
+      session: {
+        selectModel: async () => ({ ok: true, value: {} }),
+        modelCatalog: async () => ({ ok: true, value: { groups: CATALOG } }),
+      },
+      ohMyDsh: {
+        workspaces: async () => ({ ok: true, value: { available: true, enabled: true, workspaces } }),
+        moveWorkspace: async request => {
+          moves.push(request)
+          return {
+            ok: true,
+            value: {
+              ok: true,
+              workspaceId: 'ws-old',
+              title: '旧项目',
+              fromPath: '/tmp/old-project',
+              toPath: request.targetPath,
+              moved: ['session-a', 'session-b'],
+              skipped: [],
+              bytes: 1024,
+              backupDir: '/tmp/backups/stamp',
+              reindexed: true,
+            },
+          }
+        },
+      },
+    },
+  })
+  const { component: Settings, options } = registrations.get('oh-my-dsh')
+  const ui = await mount(Settings, options.inject())
+  const settle = () => ui.act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+  await settle()
+
+  const rows = [...ui.container.querySelectorAll('.omd-wsRow')]
+  assert.equal(rows.length, 2, '两个工作区各占一行')
+  assert.match(rows[0].textContent, /旧项目/, '显示工作区标题')
+  assert.match(rows[0].textContent, /\/tmp\/old-project/, '显示目录')
+  assert.match(rows[0].textContent, /3 个会话/, '显示会话数')
+
+  const liveButton = rows[1].querySelector('button')
+  assert.equal(liveButton.disabled, true, '有会话在跑的工作区不能改目录')
+  assert.match(rows[1].textContent, /有 1 个会话正在运行/)
+
+  // 点「修改目标目录」→ 行内出现新目录输入框与确认按钮。
+  await ui.act(async () => { rows[0].querySelector('button').click() })
+  const input = ui.container.querySelector('.omd-wsInput')
+  assert.ok(input !== null, '展开后应有路径输入框')
+  const confirm = [...ui.container.querySelectorAll('.omd-wsFormActions button')].at(-1)
+  assert.equal(confirm.disabled, true, '没填路径时不能提交')
+
+  const { Simulate } = require('react-dom/test-utils')
+  await ui.act(async () => { Simulate.change(input, { target: { value: '/tmp/new-project' } }) })
+  assert.equal(confirm.disabled, false, '填了路径就可以提交')
+  await ui.act(async () => { confirm.click() })
+  await settle()
+
+  assert.deepEqual(moves, [{ workspaceId: 'ws-old', targetPath: '/tmp/new-project' }], '确认后按填的路径迁移')
+  assert.match(ui.container.textContent, /已把 2 个会话迁到/, '结果区报告迁移数量')
+  assert.match(ui.container.textContent, /\/tmp\/backups\/stamp/, '结果区给出备份位置')
+
+  await ui.unmount()
+})
+
+test('设置页：宿主没有提供工作区接口时板块显示不支持，而不是崩掉', async () => {
+  const form = fakePageForm({ enabled: { workspaceMove: true } })
+  const exports = loadClient()
+  const registrations = await collect(exports, {
+    configForms: { get: () => form },
+    remote: {
+      session: {
+        selectModel: async () => ({ ok: true, value: {} }),
+        modelCatalog: async () => ({ ok: true, value: { groups: CATALOG } }),
+      },
+      ohMyDsh: {},
+    },
+  })
+  const { component: Settings, options } = registrations.get('oh-my-dsh')
+  const ui = await mount(Settings, options.inject())
+  await ui.act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+  assert.match(ui.container.textContent, /没有提供工作区注册表/, '缺少接口时给出可读结论')
+  assert.doesNotMatch(ui.container.textContent, /读取工作区失败/, '不把缺接口报成读取失败')
+  await ui.unmount()
+})

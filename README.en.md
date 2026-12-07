@@ -1,12 +1,14 @@
 # OhMyDSH
 
-OhMyDSH brings four features to DSH.
+OhMyDSH brings seven features to DSH.
 
 - **Peak/valley routing** — swap the session's model seat to a per-window route inside configured hours, and to an off-peak route outside them.
 - **Prompt candidates** — after a turn ends, ask the current model for a few one-click next prompts.
 - **Input history** — with an empty draft, press ↑ to walk back through the messages you already sent, ↓ to walk forward.
 - **Drag to reference** — drag a sidebar session or workspace row onto the composer and it lands as a reference chip.
 - **Session creation** — ask your agent to start a separate conversation with a task. Open it from the sidebar to continue.
+- **Session messages** — let one conversation hand a message to another independent conversation; the receiver answers with the same tool.
+- **Project directory** — point a project at a new directory and move every conversation stored under the old one with it; the old logs stay in a backup.
 
 All settings live on one OhMyDSH page, with a switch for each feature.
 
@@ -17,6 +19,8 @@ All settings live on one OhMyDSH page, with a switch for each feature.
 | Input history | ↑ / ↓ recall sent messages; Esc dismisses, Enter sends | Keyboard only; Settings → OhMyDSH → Input history | The section's capsule switch |
 | Drag to reference | Drags a sidebar row onto the composer as a reference | A hint line above the composer; Settings → OhMyDSH → Drag to reference | The section's capsule switch |
 | Session creation | Starts a user-visible conversation with an initial task | The `create_session` agent tool and the DSH sidebar | Settings → OhMyDSH → Session creation |
+| Session messages | Passes a message between two independent conversations, with a reply channel | The `message_session` agent tool | Settings → OhMyDSH → Session messages |
+| Project directory | Moves a project and its conversation logs to a new directory, keeping a backup | Settings → OhMyDSH → Project directory (agent side: the `relocate_workspace` tool) | The section's capsule switch |
 
 ## Install
 
@@ -55,6 +59,12 @@ Each feature has a section in the profile's `cordis.patch.yml`. Fields exposed i
       limit: 100
     sessionCreation:
       enabled: true
+    sessionMessaging:
+      enabled: true
+    dragReference:
+      enabled: true
+    workspaceMove:
+      enabled: true
 ```
 
 | Section | Fields |
@@ -63,6 +73,9 @@ Each feature has a section in the profile's `cordis.patch.yml`. Fields exposed i
 | `candidates` | `enabled`, `maxSuggestions` (1–5), `historyMessages` (1–40), `maxOutputTokens`, `timeoutMs`, `provider`, `model`, `debug` |
 | `history` | `enabled`, `limit` (1–200, default 100) |
 | `sessionCreation` | `enabled` (default `true`) |
+| `sessionMessaging` | `enabled` (default `true`) |
+| `dragReference` | `enabled` (default `true`). Dropping a row on the composer inserts a reference; sidebar rows stay draggable for reordering when it is off. |
+| `workspaceMove` | `enabled` (default `true`). Moving a project has no tunables: the target must exist, a project with open conversations is refused, and old logs always go to a backup. |
 
 ## Starting a separate conversation
 
@@ -77,10 +90,35 @@ Creation requires an ordinary conversation and a turn initiated by its user. Sub
 ## Messaging another conversation
 
 In conversation A, say "Ask the Documentation review conversation whether the README install steps are updated." A's agent calls `message_session` to deliver that sentence to the other conversation. The receiver gets an ordinary message marked as coming from A (not from the user), can act on it, and can answer. The answer goes back through `message_session` as well.
+
+The tool takes a required `session` and `message`. `session` accepts a conversation ID or its **exact title**; when several conversations share the title the tool lists the candidates with their IDs, so pass one of them. The target must be an ordinary conversation — subagents still use DSH's own `send_message`, and an archived conversation has to be unarchived in the sidebar first.
+
 Only a turn started by the conversation's own user can open a message. If the current turn was started by a message from another conversation, the agent may only reply to that sender. A relay chain stops after 8 hops: past that the tool refuses and asks you to continue in the target conversation, so two conversations cannot burn model quota on each other forever. One turn can send at most 4 messages; the rest wait for a later turn. Plan mode, guest turns and subagent sessions cannot use the tool.
+
+The message lands in the receiver's inbox: an idle conversation starts a turn, a busy one queues it without interrupting its work. The result's `durable` flag says whether persistence acknowledged the delivery; `false` means it was accepted but not yet on disk.
+
+## Moving a project to another directory
+
+Settings → OhMyDSH → Project directory lists every project with its directory, how many conversations it holds, and how many are open right now. Pick one, type the new directory (or use **Choose…**) and confirm:
+
+1. Rewritten logs are written under `<sessions root>/<project key of the new path>/`. Only the header frame is recompressed; event frames are copied byte for byte, so history content is never rewritten.
+2. The old project directory is moved into `~/.dsh/backups/workspace-move/<timestamp>/`.
+3. The project record's `path` is updated. Conversation ids, title, order and archive state are untouched.
+
+Rules and limits:
+
+- A project with open conversations cannot be moved — their writers still target the old path. Close those conversations first.
+- Only DSH's records move; the project folder on disk stays where it is. The new directory must already exist, must not already belong to another project, and must differ from the current one.
+- Restart DSH afterwards to rebuild the index. The plugin realigns the in-memory index as far as it can; `reindexed: false` in the result means a restart is required.
+- A failed move rolls back: new logs are removed, the backup is moved back, the record is untouched. A successful move keeps the backup so the originals remain recoverable.
+
 ## Dragging a session or workspace into a message
 
 Drag a session row or a workspace row from the sidebar onto the composer. While the pointer is over the composer area a hint line above it says what will land, and releasing inserts a reference chip:
+
+- A **session reference** uses DSH's own reference syntax, so the agent reads a snapshot of that conversation's recent turns.
+- A **workspace reference** is a directory reference annotated with the workspace name and id.
+
 Releasing counts when the drag last stopped over the composer, even if the browser never delivered the `drop` event; pressing Esc to cancel inserts nothing. Because a workspace or session row stays a reference target from the moment the drag starts, the hint line always names the row you are holding. The chip goes in at the caret (or at the end of the selection, which is left untouched), and copying the draft yields the reference text. Which row you dragged is decided when the drag starts; if the draft changed before you released, the plugin asks you to drag again instead of guessing. Referencing the current conversation is refused, a message may carry at most three session references, and a composer that is busy sending refuses drops until the turn is accepted.
 
 ## Migrating from the three plugins
@@ -93,6 +131,9 @@ Keep `lastToggle`: it records whether the last manual action was "on" or "off" a
 
 - **Peak/valley** ships with both windows pointing at the same route as off-peak, so a fresh install switches nothing until you edit the two windows into your second route. It is per session and off by default; `lastToggle` only seeds newly created sessions. Routes are applied by rewriting the session's model seat (`sessionController.selectModel`), never by intercepting requests. A manual model change turns the session off (and records `lastToggle`). Alignment runs on mount, every 15s, at turn end and on switch change — never mid-turn. Subagent sessions are skipped.
 - **Candidates** only generate when the session sits on a finished turn, deduped by log length; Tab is consumed inside the composer card only, and nothing is written to the session log.
+- **Session messages** are a plugin-owned channel: DSH's `send_message` is scoped to one subagent tree, every ordinary conversation is its own tree, and no host setting widens it. Delivery therefore uses the host's own session entry point, while authorization, the hop cap and the "not from the user" attribution are the plugin's responsibility.
+- **Project directory** is an offline operation: it cannot move a project while any of its conversations is open, it never moves the folder on disk, and the sidebar index rebuilds on the next DSH start.
+- **Drag to reference** only inserts inside the composer area: over the conversation body the hint line just says to drop the row into the composer, and over the settings page or the sidebar nothing happens at all. When the Host registers no reference source, or the row's record has left the list, the hint line says so and the drop inserts nothing. Which rows are draggable is DSH's call: session rows need reorder access and must not be blank or archived, so ungrouped and archived lists cannot start a drag. It is a client-side feature that relies on the host's `@` reference source, so a profile without that source leaves it inert. Its reference cap only counts session chips already in the draft; typed `@[…](dsh-session:…)` text is not counted and DSH still refuses more than three.
 - **Input history** only takes over ↑/↓ when the draft is empty (or the caret is on the first/last line of a multi-line draft). It replays the wire text of messages you sent yourself; assistant messages, sub-agent `agent-message`s and framework-injected context never enter the list and do not use up its limit. `@[label](dsh-file:…)` references come back as text, images and attachments are not recalled. Reading the session log makes no model call, so recall costs no model quota; prompt candidates do make one call per finished turn and can be switched off.
 
 ## Development
@@ -102,7 +143,7 @@ npm install
 npm test
 ```
 
-`client.js` is the merged browser half; `index.js` plus `lib/` is the host half. Tests cover pure routing helpers, the host alignment logic with fakes, and the real client components under jsdom.
+`client.js` is the merged browser half; `index.js` plus `lib/` is the host half. `lib/workspace-move/` holds the directory move: project-key encoding, zstd header-frame rewriting, the migration with rollback, and the host port plus its `relocate_workspace` tool. `lib/session-messaging/` registers `message_session`: target resolution, the per-turn authorization projection, delivery with a reply channel, and the relay caps. Tests cover pure routing helpers, the host logic with fakes and temporary directories, and the real client components under jsdom.
 
 ## License
 

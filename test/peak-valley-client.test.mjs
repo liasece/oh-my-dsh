@@ -245,7 +245,7 @@ test('每个设置板块各有一个可访问的胶囊功能开关', async () =>
 
   const { component: Page, options } = registrations.bySlot.get('settings.section#oh-my-dsh')
   const markup = renderToStaticMarkup(React.createElement(Page, { ...options.inject(), t: (key) => key }))
-  const features = ['peakValley', 'candidates', 'history', 'dragReference', 'sessionCreation', 'sessionMessaging']
+  const features = ['peakValley', 'candidates', 'history', 'dragReference', 'workspaceMove', 'sessionCreation', 'sessionMessaging']
   assert.equal((markup.match(/class="omd-switch"/g) ?? []).length, features.length, '各功能有独立开关')
   assert.equal((markup.match(/role="switch"/g) ?? []).length, features.length, '每个开关都声明为 switch')
   assert.equal((markup.match(/omd-switchTrack/g) ?? []).length, features.length, '每个开关都有胶囊轨道')
