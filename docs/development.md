@@ -7,7 +7,7 @@
 一个插件包，同时跑在两个运行时里：
 
 - **Host 半边**在 Node 中执行，负责路由对齐、候选生成、历史读取、会话创建、会话间消息和工作区目录迁移。浏览器通过 Typert Remote 访问 `ohMyDsh` 的 `candidates`、`history`、`workspaces`、`moveWorkspace` 方法。模型通过宿主工具注册表调用 `create_session`、`message_session` 和 `relocate_workspace`。
-- **浏览器半边**：`client.js` 单文件，由 `window.__ModuleLoader__.load` 加载，注册输入框槽位、快捷键观察与唯一一页设置。它不能 `import` 仓库里的 host 文件，只能用加载器给的 `require` 取 `react`、`react-dom`、`zod` 等宿主依赖。拖动引用整个功能都在这一半：Host 只为它留一个开关，没有 remote 方法。
+- **浏览器半边**：`client.js` 单文件，由 `window.__ModuleLoader__.load` 加载，注册输入框槽位、快捷键观察与唯一一页设置。它不能 `import` 仓库里的 host 文件，只能用加载器给的 `require` 取 `react`、`react-dom`、`zod` 等宿主依赖。拖动引用与工作区状态整个功能都在这一半：Host 只为它们留一个开关，没有 remote 方法。
 
 ## 目录职责
 
@@ -28,6 +28,7 @@
 | `lib/workspace-move/core.js` | 迁移规则：校验、计划、写新日志、备份旧目录、改记录失败时回滚 |
 | `lib/workspace-move/index.js` / `tool.js` / `config.js` | 宿主端口（列工作区、执行迁移、对齐内存索引）、`relocate_workspace` 工具与配置段 |
 | `lib/drag-reference/config.js` | 拖动引用的配置段：只有开关，逻辑全在 `client.js` |
+| `lib/workspace-status/config.js` | 工作区状态的配置段：只有开关，逻辑全在 `client.js` |
 | `lib/remote.js` / `lib/typert.js` / `lib/service.js` | `ohMyDsh/*` 的 spec、宿主清单与服务注册 |
 | `lib/shipped.js` | 从 DSH 安装目录解析 `@deepseek-ai/*` 与 `zod`，避免 link 安装时缺依赖 |
 | `lib/agent-tools.js` | 0.3.0 的按 Agent 工具准入：普通顶层会话的判定、`AgentToolRegistry` 的挂载与重算时机 |
@@ -43,7 +44,7 @@
 3. 浏览器要用宿主数据：在 `lib/remote.js` 加方法 spec、`lib/typert.js` 加清单、`lib/service.js` 加 `@Remote` 方法，并在 `client.js` 里同步同一份 spec（浏览器侧不能引用 host 文件）。
 4. 界面：在 `client.js` 对应 `register*` 里注册槽位，文案同时写中文与英文两份字典；功能开关接 `writeSection(form, '<段名>', { enabled })`。
 5. 合并设置页：新板块加进 `OhMyDshSettings` 的 `blocks`，标题、关闭提示、开关文案从该功能字典取。
-6. 纯浏览器功能（拖动引用就是这样）：宿主只留 `lib/<功能>/config.js` 的 `enabled` 段接进 `index.js` 的 `Config`，界面与数据都在 `client.js`，不需要 `lib/remote.js`。
+6. 纯浏览器功能（拖动引用、工作区状态就是这样）：宿主只留 `lib/<功能>/config.js` 的 `enabled` 段接进 `index.js` 的 `Config`，界面与数据都在 `client.js`，不需要 `lib/remote.js`。
 7. 收尾：补测试，更新 `README.md` 字段表、`CHANGELOG.md` 与 `AGENTS.md` 的文档入口。
 
 ## 宿主 API 约定
@@ -72,6 +73,9 @@
 - 插入只能走 `conversation.input.for(ctx.sessions.scope(id)).insertReference(ref, span)`：dock 的 `inputActions` 只有纯文本，`insertReference` 才是芯片。span 拿 `captureInsertion()` 的 `draftRev` 并收成选区末尾的一点（拖动是补一条引用，不该替换用户选中的文字）；`insertReference` 返回 `false` 说明草稿已经变了，直接报错而不是静默吞掉。
 - 一条消息最多 3 个会话引用，这是宿主 `maxReferences` 的默认值（也是上限），超了会让 `agent/pre-step` 在用户消息之后终止整个回合，所以在插入前就挡住。客户端只数得清草稿里已有的会话芯片，用户手打的 mention 数不到，这是有意的启发式。
 - 不支持「替换掉 DSH 自带的 `ui-workspace`」这条路：加载器 patch 的 `name` 是校验而不是覆盖，改自带 UI 要 `disabled: true` 再插入本地副本，代价远大于收益；侧栏工作区菜单也没有扩展点，所以这个操作放在插件自己的设置页。
+- **工作区状态是浏览器侧对宿主工作区行的补充显示**：宿主没有给工作区行留客户端槽位（`sidebar.workspaces.session.row.action`、`sidebar.session.row.*` 只属于会话行），所以插件观察 `[data-row-key="workspace:<id>"]` 的宿主行，在 hover 操作区（最后一个子节点）之前插入自己的节点，用独立 React root 渲染宿主的 `StateDot` 与 `Tooltip`（`@deepseek-ai/dsh-client-ui-primitives`，缺包时退化成本地点）。数据只读宿主客户端快照：`workspaces.list` 的 `items`/`archivedSessionIds`、`sessions.list`（运行中的子代理要读 `projectionsBySession[id].values.subagentCatalog` 才数得到）、`uiSession.sessionStatus`（Map）；点击打开会话走 `uiWorkspace.openSession`。这些服务放在独立的 `ctx.inject([...])` 子上下文里：精简 profile 缺任一个时只是不显示状态点，不拖垮其它功能；子上下文随插件卸载释放，观察者、订阅、React root 与补的节点都由 `installWorkspaceStatusButtons` 的清理函数回收。
+- 工作区状态按**注册路径**汇总，不按当前分组模式或展开状态：对每个工作区用与 DSH Workspace Tree 的 `owningParentFolder` 相同的规范化规则（Windows 盘符/UNC、反斜杠换正斜杠、去尾斜杠，大小写敏感）找最近的已注册祖先，子孙工作区的会话都算给祖先；折叠着的子工作区一样参与。每个会话只取会话行的主状态：待处理交互（`approval` / `plan-review` / `question`）> 运行中（`running` 或 `runningSubagentCount > 0`）> 未读完成（`completionFailed` 是 error，否则 done）。空白会话、`origin: 'subagent' | 'side'`、已归档会话和未分组桶（`workspace:` 空键）不参与。
+- 一个工作区行只画一个聚合状态点，优先级固定为 **待用户处理 > 失败 > 运行中 > 未读完成**（一屏只能画一个，前两档要用户动手）；同类里取 `updatedAt` 最大的会话作为点击目标，`updatedAt` 并列时按会话 id 定序。悬停说明列出各状态的会话数并写明点击会打开哪个会话；点击只调 `openSession` 并 `stopPropagation`，不冒泡到工作区的展开/折叠。任何状态变化、语言切换、配置开关或宿主重建行都会重新对齐，没有状态/关掉功能/行被移除时把补的节点连同 root 一起卸载。
 - 宿主版本要求与依赖解析方式见[运维文档](operations.md#运行形态与环境)。
 
 ## 技术选型与取舍
@@ -95,7 +99,7 @@ npm test      # node --test --test-force-exit test/*.test.mjs
 npm run check # node --check 检查宿主和浏览器入口
 ```
 
-纯函数用例覆盖时段、状态、候选和历史；`shipped` 验证从安装目录锚点解析包根与 `exports` 子路径（`@deepseek-ai/dsh-tools/pipeline` 就靠这条路）。`peak-valley-host`、`agent-tools`、`session-creation`、`session-messaging`、`workspace-move` 验证宿主行为：按 Agent 的工具准入与生命周期清理，任务归属、首条消息、权限、取消和重试，以及消息的目标解析、回复通道、跳数上限与持久化不确认；迁移部分覆盖项目目录编码与真实目录名对照、只改头部帧、断尾拒绝、拒绝场景、成功迁移、目标已有同 id 会话、写记录失败回滚、宿主端口的索引对齐与活动会话拒绝。`peak-valley-client`、`peak-valley-interaction`、`drag-reference`、`merge` 在 jsdom 中验证界面，包括工作区板块的列表、禁选与确认迁移，以及按宿主的拖放流程派发事件后落成的引用文本、自引用与条数上限的拒绝、关掉开关后不理会拖动。仓库没有 lint、类型检查或 CI 配置。
+纯函数用例覆盖时段、状态、候选和历史；`shipped` 验证从安装目录锚点解析包根与 `exports` 子路径（`@deepseek-ai/dsh-tools/pipeline` 就靠这条路）。`peak-valley-host`、`agent-tools`、`session-creation`、`session-messaging`、`workspace-move` 验证宿主行为：按 Agent 的工具准入与生命周期清理，任务归属、首条消息、权限、取消和重试，以及消息的目标解析、回复通道、跳数上限与持久化不确认；迁移部分覆盖项目目录编码与真实目录名对照、只改头部帧、断尾拒绝、拒绝场景、成功迁移、目标已有同 id 会话、写记录失败回滚、宿主端口的索引对齐与活动会话拒绝。`peak-valley-client`、`peak-valley-interaction`、`drag-reference`、`workspace-status`、`merge` 在 jsdom 中验证界面，包括工作区板块的列表、禁选与确认迁移，以及按宿主的拖放流程派发事件后落成的引用文本、自引用与条数上限的拒绝、关掉开关后不理会拖动；`workspace-status` 另外验证按路径向祖先聚合、优先级与点击目标、点击不冒泡、归档/空白/子代理口径、语言与配置立即刷新、宿主重建行后的重挂以及卸载清理。仓库没有 lint、类型检查或 CI 配置。
 
 ## 常见改错方式
 
@@ -113,6 +117,9 @@ npm run check # node --check 检查宿主和浏览器入口
 - 迁移时重压整份日志，或只改日志头部而忘了把文件挪到新目录的项目键下——后者会话还在，但宿主扫描不到，表现为「工作区的会话全没了」。
 - 直接改 `~/.dsh/storages/workspace.json` 而不对齐运行中的宿主：下一次工作区改名会把旧路径写回去，甚至按旧索引剔掉会话。
 - 迁移完不重启还继续在工作区里改名、归档会话：`mutate()` 会按旧索引把会话从工作区里剔掉（`reindexed: false` 时尤其要注意）。
+- 按当前展开状态或 DOM 嵌套算工作区状态：折叠的子工作区没有行可查，树形分组的 DOM 嵌套也不等价于注册路径；从 `workspaces.list` 的 `path` 与 `sessionIds` 算才是事实。
+- 汇总工作区状态时把归档会话、隐藏的 subagent/side 会话或未分组会话算进去，或忘了父会话的 `runningSubagentCount`（子代理在跑也是 ongoing）。
+- 只插工作区状态点不清理：行被宿主重建、功能被关掉或插件卸载后要卸载 React root、移除补的节点、断开 `MutationObserver` 与所有订阅；React root 用 `react-dom/client` 的 `createRoot`（React 19），不要再依赖 `ReactDOM.createRoot`。
 
 ## 开发历史
 
@@ -124,10 +131,12 @@ npm run check # node --check 检查宿主和浏览器入口
 - 2026-11-29：用户反馈「好像没能拖到输入框中，似乎被手动排序相应优先了」。原来的实现只靠冒泡阶段的 `drop` 收尾，而宿主的排序在 `dragend` 里提交最后一个标记，所以拖动事件漏一环就表现为「什么都没插进去，行却换了位置」。改成捕获阶段监听，并补上 `dragend` 与 `dataTransfer` 两道兜底；取不到载荷时把原因写进提示条和提示信息，不再一声不响。
 - 2026-12-14：Host 半边迁移到 DSH 0.3.0-rc.1。三处 `ctx.tools.register(tool, { when })` 改成 `AgentToolRegistry` 的按 Agent 注册（新增 `lib/agent-tools.js`），并补上开关、计划模式、Agent 生命周期上的重算与清理；`ctx.agents.isOwnedBy` 被 0.3.0 删除，改用 subagent 树根判定；`engines.dsh` 改成 `^0.3.0-rc.1`。同一轮核对确认 `sessionProjections.register` + `stateOf`、`sessionTitle.config`、`sessionQuery`、`sessionController.resolveAgent`、`workspaceRegistry`、`workingDirectory`、`llm.prepareCall`、`typert.register`、`ctx.plugin(Class)` 在 0.3.0 仍成立。
 - 2026-12-14：浏览器半边迁移到 DSH 0.3.0-rc.1。模型目录改用 `remote.models.catalog()`（原 `remote.session.modelCatalog()` 已移走），客户端注入的服务名同步成 `remote.models`；候选采纳后的还焦点改走 `conversation.input.for(actx).focus()`；折叠板块的 `inert` 写成 React 19 认的形式；用 `cordis_inspect` 的 client Slots 实查四个槽位的注册参数与标准 prop，并处理宿主 0.3.0 新增的会话拖动落区与拖动引用重叠的问题。
+- 2026-12-17：新增工作区状态（`workspaceStatus.enabled`，默认开）。宿主的工作区行没有客户端槽位，所以在 `client.js` 里用 `MutationObserver` 给 `[data-row-key="workspace:<id>"]` 补状态按钮；数据取 `workspaces.list` / `sessions.list` / `uiSession.sessionStatus` 三个客户端快照，按注册路径把子孙工作区递归汇总到祖先，优先级为待用户处理 > 失败 > 运行中 > 未读完成，点击走 `uiWorkspace.openSession`。复用了宿主的 `StateDot` / `Tooltip`（缺包时退化），并新增独立的 `ctx.inject` 子上下文保证缺服务时不拖垮其它功能。
 
 ## 待确认
 
-- `client.js` 已 3759 行（2026-11-29），是否按功能拆文件？当前受「浏览器半边单文件加载」限制，拆分需要加载器支持。
+- `client.js` 已超过 4000 行（2026-12-17），是否按功能拆文件？当前受「浏览器半边单文件加载」限制，拆分需要加载器支持。
+- 宿主的侧栏工作区行没有可供插件挂载的客户端槽位，工作区状态目前依赖宿主 DOM 的 `data-row-key="workspace:<id>"` 与「最后一个子节点是操作区」这个结构。是否向宿主申请一个工作区行 trailing 的正式槽位，替代 DOM 补充与 `MutationObserver`？
 - `workspaceRegistry` 的内存索引字段不是公开 API：DSH 改结构时迁移后的即时对齐会静默退回「需要重启」。是否值得在宿主侧提一个正式的 reindex 接口？
 - 计划模式的 pending 选中（用户在回合中途打开计划模式、还没落到 `plan/mode`）没有对外事件；当前只在该状态落盘后的 `plan/mode` 事件上重算，所以那一小段时间里工具仍可能对下一步可见。旧 `{ when }` 每一步现算时是立刻隐藏的，是否需要额外的公开事件要问宿主。
 - `ctx.sessionTitle.config` 在 0.3.0 是运行时存在的字段，但类型里标成 `private`；插件用它读回退标题的长度上限。若宿主把它真正私有化，这里会先坏。

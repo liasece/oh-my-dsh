@@ -2,6 +2,7 @@
 
 ## 未发布
 
+- 新增工作区状态。侧栏的工作区行标题后显示一个与会话行状态点一致的聚合状态点：按已注册目录路径递归汇总该工作区和所有子孙工作区的会话（无论「按工作区」还是「工作区树」分组），优先级为待用户处理 > 失败 > 运行中 > 未读完成；悬停列出各状态会话数与点击目标，点击直接打开最需要关注的会话且不触发展开/折叠。子代理运行中、归档/空白/隐藏会话的口径和会话行一致。配置新增 `workspaceStatus.enabled`（默认开），设置页新增「工作区状态」板块；状态点用复用宿主 `StateDot` 的独立 React root 补在宿主工作区行 DOM 上（宿主没有工作区行槽位），随快照、语言与开关刷新并在卸载时清理。
 - 适配 DSH 0.3.0-rc.1（`engines.dsh` 改为 `^0.3.0-rc.1`）。三个 agent 工具（`create_session`、`message_session`、`relocate_workspace`）从已被删除的 `ctx.tools.register(tool, { when })` 改成按 Agent 注册：普通顶层会话可见，子代理、计划模式与功能关闭时不可见，Agent 结束即清理，开关和计划模式变化会立刻重算。`ctx.agents.isOwnedBy` 在 0.3.0 已删除，改用 subagent 树根判定。另外，`relocate_workspace` 在计划模式里也不再提供（迁移会写 DSH 记录，属于写操作）。开发依赖同步到 0.3.0 线（typert-protocol 0.3.0-rc.1、schemastery 3.20.0，并补上 protocol 的 cordis peer）。
 - 浏览器半边适配 DSH 0.3.0-rc.1：模型目录从 `remote.session.modelCatalog()` 迁到 `remote.models.catalog()`；候选采纳后改用 `conversation.input.for(actx).focus()` 把焦点交回输入框（`inputActions.focus` 已删除）；折叠板块的 `inert` 写成 React 19 认的形式；宿主 0.3.0 自带的会话行拖放与本插件的拖动引用重叠，插件开启时由插件接手那一格，关闭时交还宿主。
 - 新增会话互发消息。设置页的「会话消息」允许一个独立会话给另一个独立会话发消息，收件方用同一个工具回复；中继链最多 8 跳，单个回合最多 4 条，到顶后要求用户接手。agent 侧新增 `message_session` 工具，配置新增 `sessionMessaging.enabled`。

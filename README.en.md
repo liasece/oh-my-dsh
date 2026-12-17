@@ -1,6 +1,6 @@
 # OhMyDSH
 
-OhMyDSH brings seven features to DSH.
+OhMyDSH brings eight features to DSH.
 
 - **Peak/valley routing** — swap the session's model seat to a per-window route inside configured hours, and to an off-peak route outside them.
 - **Prompt candidates** — after a turn ends, ask the current model for a few one-click next prompts.
@@ -9,6 +9,7 @@ OhMyDSH brings seven features to DSH.
 - **Session creation** — ask your agent to start a separate conversation with a task. Open it from the sidebar to continue.
 - **Session messages** — let one conversation hand a message to another independent conversation; the receiver answers with the same tool.
 - **Project directory** — point a project at a new directory and move every conversation stored under the old one with it; the old logs stay in a backup.
+- **Workspace status** — a sidebar workspace row shows one aggregate status dot for sessions in that workspace and its nested child workspaces; click it to open the session that needs attention most.
 
 All settings live on one OhMyDSH page, with a switch for each feature.
 
@@ -18,6 +19,7 @@ All settings live on one OhMyDSH page, with a switch for each feature.
 | Prompt candidates | Suggests next prompts after a turn | Bar above the composer; Settings → OhMyDSH → Prompt candidates | The section's capsule switch |
 | Input history | ↑ / ↓ recall sent messages; Esc dismisses, Enter sends | Keyboard only; Settings → OhMyDSH → Input history | The section's capsule switch |
 | Drag to reference | Drags a sidebar row onto the composer as a reference | A hint line above the composer; Settings → OhMyDSH → Drag to reference | The section's capsule switch |
+| Workspace status | Shows an aggregate status dot on a workspace row for its sessions and those of its nested child workspaces; clicking opens the session that needs attention most | After the title on sidebar workspace rows; Settings → OhMyDSH → Workspace status | The section's capsule switch |
 | Session creation | Starts a user-visible conversation with an initial task | The `create_session` agent tool and the DSH sidebar | Settings → OhMyDSH → Session creation |
 | Session messages | Passes a message between two independent conversations, with a reply channel | The `message_session` agent tool | Settings → OhMyDSH → Session messages |
 | Project directory | Moves a project and its conversation logs to a new directory, keeping a backup | Settings → OhMyDSH → Project directory (agent side: the `relocate_workspace` tool) | The section's capsule switch |
@@ -63,6 +65,8 @@ Each feature has a section in the profile's `cordis.patch.yml`. Fields exposed i
       enabled: true
     dragReference:
       enabled: true
+    workspaceStatus:
+      enabled: true
     workspaceMove:
       enabled: true
 ```
@@ -75,6 +79,7 @@ Each feature has a section in the profile's `cordis.patch.yml`. Fields exposed i
 | `sessionCreation` | `enabled` (default `true`) |
 | `sessionMessaging` | `enabled` (default `true`) |
 | `dragReference` | `enabled` (default `true`). Dropping a row on the composer inserts a reference; sidebar rows stay draggable for reordering when it is off. |
+| `workspaceStatus` | `enabled` (default `true`). Shows the aggregate status dot on sidebar workspace rows; turning it off leaves conversations and sidebar grouping unchanged. |
 | `workspaceMove` | `enabled` (default `true`). Moving a project has no tunables: the target must exist, a project with open conversations is refused, and old logs always go to a backup. |
 
 ## Starting a separate conversation
@@ -121,6 +126,17 @@ Drag a session row or a workspace row from the sidebar onto the composer. While 
 
 Releasing counts when the drag last stopped over the composer, even if the browser never delivered the `drop` event; pressing Esc to cancel inserts nothing. Because a workspace or session row stays a reference target from the moment the drag starts, the hint line always names the row you are holding. The chip goes in at the caret (or at the end of the selection, which is left untouched), and copying the draft yields the reference text. Which row you dragged is decided when the drag starts; if the draft changed before you released, the plugin asks you to drag again instead of guessing. Referencing the current conversation is refused, a message may carry at most three session references, and a composer that is busy sending refuses drops until the turn is accepted.
 
+## Workspace status
+
+Each sidebar workspace row gets a status dot after its title, using the same states and colours as a session row: an amber warning when a session waits for you (approval, plan review or an answer), a spinner while work is running (including running subagents), red when an unread completion failed, and green for an unread completion.
+
+- The dot combines the workspace's own sessions with sessions in every descendant workspace nested by directory path, whether the sidebar is grouped by workspace or shown as a workspace tree. Sessions outside every workspace have no workspace row to show them on.
+- A row shows one dot, chosen by priority: waiting for you, then failed, then running, then unread completion. Hover to see how many sessions are in each state and which session a click will open. When several sessions share the highest-priority state, the most recently updated one is opened.
+- Clicking the dot opens that session and does not expand or fold the workspace row. Blank New Session rows, archived sessions and hidden subagent or side conversations are left out (running subagents already make their parent session run).
+- The dot follows changes to workspaces, sessions, session status, the interface language and the feature switch. Turning the feature off or removing a workspace row also removes the node the plugin injected.
+
+The host offers no client slot on a workspace row, so the plugin appends this node to the host's row DOM, keyed by `data-row-key="workspace:<id>"`. It only appears where a workspace row is rendered: the sidebar must be open and the grouping must include workspace rows. A minimal profile without the session-status or workspace services simply shows no dot.
+
 ## Migrating from the three plugins
 
 Every field maps one-to-one; it just moves under a section key. Replace the `peak-valley-model` row with `oh-my-dsh`, move its `config` under `peakValley:`, move the candidates config under `candidates:` and the history config under `history:`, then drop the three old packages from `dsh.profile.bundles` and the profile's `dependencies`. Restart DSH.
@@ -133,6 +149,7 @@ Keep `lastToggle`: it records whether the last manual action was "on" or "off" a
 - **Candidates** only generate when the session sits on a finished turn, deduped by log length; Tab is consumed inside the composer card only, and nothing is written to the session log.
 - **Session messages** are a plugin-owned channel: DSH's `send_message` is scoped to one subagent tree, every ordinary conversation is its own tree, and no host setting widens it. Delivery therefore uses the host's own session entry point, while authorization, the hop cap and the "not from the user" attribution are the plugin's responsibility.
 - **Project directory** is an offline operation: it cannot move a project while any of its conversations is open, it never moves the folder on disk, and the sidebar index rebuilds on the next DSH start.
+- **Workspace status** is a client-side feature that fills the gap where DSH has no workspace-row slot. If DSH changes that row's DOM structure, the dot may break until the plugin is updated.
 - **Drag to reference** only inserts inside the composer area: over the conversation body the hint line just says to drop the row into the composer, and over the settings page or the sidebar nothing happens at all. When the Host registers no reference source, or the row's record has left the list, the hint line says so and the drop inserts nothing. Which rows are draggable is DSH's call: session rows need reorder access and must not be blank or archived, so ungrouped and archived lists cannot start a drag. It is a client-side feature that relies on the host's `@` reference source, so a profile without that source leaves it inert. Its reference cap only counts session chips already in the draft; typed `@[…](dsh-session:…)` text is not counted and DSH still refuses more than three.
 - **Input history** only takes over ↑/↓ when the draft is empty (or the caret is on the first/last line of a multi-line draft). It replays the wire text of messages you sent yourself; assistant messages, sub-agent `agent-message`s and framework-injected context never enter the list and do not use up its limit. `@[label](dsh-file:…)` references come back as text, images and attachments are not recalled. Reading the session log makes no model call, so recall costs no model quota; prompt candidates do make one call per finished turn and can be switched off.
 
@@ -143,7 +160,7 @@ npm install
 npm test
 ```
 
-`client.js` is the merged browser half; `index.js` plus `lib/` is the host half. `lib/workspace-move/` holds the directory move: project-key encoding, zstd header-frame rewriting, the migration with rollback, and the host port plus its `relocate_workspace` tool. `lib/session-messaging/` registers `message_session`: target resolution, the per-turn authorization projection, delivery with a reply channel, and the relay caps. Tests cover pure routing helpers, the host logic with fakes and temporary directories, and the real client components under jsdom.
+`client.js` is the merged browser half; `index.js` plus `lib/` is the host half. `lib/workspace-move/` holds the directory move: project-key encoding, zstd header-frame rewriting, the migration with rollback, and the host port plus its `relocate_workspace` tool. `lib/session-messaging/` registers `message_session`: target resolution, the per-turn authorization projection, delivery with a reply channel, and the relay caps. `lib/workspace-status/config.js` is the switch for the client-side workspace status dot. Tests cover pure routing helpers, the host logic with fakes and temporary directories, and the real client components under jsdom.
 
 ## License
 

@@ -748,6 +748,24 @@ window.__ModuleLoader__.load({
 .pvm-linkButton{border:none;background:0 0;font:inherit;color:var(--dsw-alias-state-error-primary);cursor:pointer;margin-left:auto;padding:0 2px;font-size:12px;line-height:18px}
 .pvm-linkButton:hover:not(:disabled){text-decoration:underline}
 .pvm-linkButton:disabled{opacity:.4;cursor:default}
+/*
+ * 工作区行的聚合状态点。宿主没有给工作区行留槽位（见 registerWorkspaceStatus），
+ * 这里补一个与会话行同尺寸的按钮：宽高按 16px 的图标格做成 20px 热区，内部
+ * 复用宿主的 StateDot（拿不到它时才用下面的退化点）。
+ */
+.omd-wsStatus{display:inline-flex;align-items:center;flex:none}
+.omd-wsStatusButton{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;flex:none;width:20px;height:20px;padding:0;margin:0;border:0;border-radius:var(--dsw-radius-sm);background:transparent;cursor:pointer;color:var(--dsw-alias-label-tertiary)}
+.omd-wsStatusButton:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.omd-wsStatusButton:focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}
+.omd-wsDot{position:relative;display:inline-block;flex:none;width:10px;height:10px}
+.omd-wsDot::after{content:"";position:absolute;inset:20%;border-radius:50%;background:currentColor}
+.omd-wsDot[data-state="done"]{color:var(--dsw-alias-state-success-primary)}
+.omd-wsDot[data-state="warning"]{color:var(--dsw-alias-state-warn-primary)}
+.omd-wsDot[data-state="error"]{color:var(--dsw-alias-state-error-primary)}
+.omd-wsDot[data-state="idle"]{color:var(--dsw-alias-state-idle-primary)}
+.omd-wsSpinner{box-sizing:border-box;display:inline-block;flex:none;width:14px;height:14px;border:2px solid var(--dsw-alias-label-tertiary);border-top-color:transparent;border-radius:50%;animation:omd-wsSpin 1.5s linear infinite}
+@keyframes omd-wsSpin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion: reduce){.omd-wsSpinner{animation:none}}
 `
 
     /** 模板替换：`{error}` 这类占位符。 */
@@ -781,7 +799,12 @@ window.__ModuleLoader__.load({
     function installStyles() {
       if (typeof document === 'undefined') return
       const tagId = 'oh-my-dsh/client.css'
-      if (document.querySelector(`style[data-plugin-css=${JSON.stringify(tagId)}]`) !== null) return
+      const existing = document.querySelector(`style[data-plugin-css=${JSON.stringify(tagId)}]`)
+      if (existing !== null) {
+        // 浏览器半边会被 HMR 原地重载：样式标签还在，内容要跟上新模块。
+        if (existing.textContent !== CSS) existing.textContent = CSS
+        return
+      }
       const tag = document.createElement('style')
       tag.dataset.plugin = PACKAGE
       tag.dataset.pluginCss = tagId
@@ -3583,6 +3606,493 @@ window.__ModuleLoader__.load({
     }
     //#endregion
 
+    //#region 工作区状态
+    /**
+     * 侧栏工作区行的聚合状态点。
+     *
+     * 宿主只给会话行留了状态槽位，工作区行（WorkspaceBrowser 的 `ProjectRow`）
+     * 没有可注册的槽位，所以这里在 DOM 上补一个按钮。数据仍全部来自宿主客户端
+     * 服务：`workspaces.list`（成员与归档集合）、`sessions.list`（摘要与子会话目录）、
+     * `uiSession.sessionStatus`（运行、待处理交互、未读完成），以及点开会话用的
+     * `uiWorkspace.openSession`。
+     *
+     * 聚合口径跟 DSH 的 Workspace Tree 一致：按规范化目录路径，把子孙工作区的会话
+     * 也算给最近的已注册祖先工作区；和当前是「按工作区」还是「工作区树」分组无关。
+     * 归档会话不参与（会话行也不给它们画主状态点）；隐藏的 subagent / side 会话不计入，
+     * 它们由父会话的 `runningSubagentCount` 汇成运行中。未分组桶（`workspace:` 空键）
+     * 不是工作区，不显示状态点。
+     */
+    const WORKSPACE_STATUS_NS = 'oh-my-dsh.workspace-status'
+    const workspaceStatusZh = {
+      'summary.approval': '等待审批 {n}',
+      'summary.planReview': '计划待审 {n}',
+      'summary.question': '等待回答 {n}',
+      'summary.running': '进行中 {n}',
+      'summary.failed': '运行出错 {n}',
+      'summary.done': '未读 {n}',
+      'includesChildren': '含子工作区',
+      'click.open': '点击打开「{title}」',
+      'session.untitled': '未命名',
+    }
+    const workspaceStatusEn = {
+      'summary.approval': 'Waiting for approval {n}',
+      'summary.planReview': 'Plan awaiting review {n}',
+      'summary.question': 'Waiting for answer {n}',
+      'summary.running': 'Running {n}',
+      'summary.failed': 'Run failed {n}',
+      'summary.done': 'Unread {n}',
+      'includesChildren': 'includes child workspaces',
+      'click.open': 'Click to open “{title}”',
+      'session.untitled': 'Untitled',
+    }
+    /** 计数键与词典键的固定顺序，也是悬停说明里的排列顺序。 */
+    const WORKSPACE_STATUS_COUNTS = [
+      ['approval', 'summary.approval'],
+      ['planReview', 'summary.planReview'],
+      ['question', 'summary.question'],
+      ['running', 'summary.running'],
+      ['failed', 'summary.failed'],
+      ['done', 'summary.done'],
+    ]
+    /**
+     * 聚合时的显示优先级：待用户处理 > 失败 > 运行中 > 未读完成。
+     *
+     * 一屏状态点只能画一个，这样排序是因为前两档需要用户动手，后两档只是告知。
+     * 兄弟会话之间同档时取最近更新的那个作为点击目标（再以会话 id 定序）。
+     */
+    const WORKSPACE_STATUS_STATE_BY_RANK = ['warning', 'error', 'ongoing', 'done']
+    /** 待处理交互的 kind → 计数器键；只认宿主 sessionStatuses 认的那三种。 */
+    const PENDING_STATUS_COUNT_KEY = { approval: 'approval', 'plan-review': 'planReview', question: 'question' }
+
+    /**
+     * 与宿主 `owningParentFolder` 同一条规则：按已注册目录的规范化路径找最近的
+     * 祖先。只比较已注册的规范路径，不解析符号链接，也不改大小写。
+     */
+    function workspaceFolderPath(path) {
+      if (typeof path !== 'string') return ''
+      const windows = /^[A-Za-z]:[/\\]/u.test(path) || path.startsWith('\\\\')
+      return (windows ? path.replaceAll('\\', '/') : path).replace(/\/+$/u, '')
+    }
+
+    /** 每个工作区最近的已注册祖先工作区 id；根工作区为 undefined。 */
+    function workspaceParentMap(items) {
+      const normalized = items.map(item => ({
+        id: item.workspaceId,
+        path: workspaceFolderPath(item.path),
+      }))
+      const parents = new Map()
+      for (const child of normalized) {
+        let owner
+        let longest = -1
+        for (const candidate of normalized) {
+          if (candidate.id === child.id) continue
+          if (
+            candidate.path.length > longest
+            && child.path !== candidate.path
+            && child.path.startsWith(`${candidate.path}/`)
+          ) {
+            owner = candidate.id
+            longest = candidate.path.length
+          }
+        }
+        parents.set(child.id, owner)
+      }
+      return parents
+    }
+
+    /** 状态表在宿主是 Map；测试里也可以直接给普通对象。 */
+    function workspaceSessionStatus(statusTable, sessionId) {
+      if (statusTable === undefined || statusTable === null) return undefined
+      if (typeof statusTable.get === 'function') return statusTable.get(sessionId)
+      return statusTable[sessionId]
+    }
+
+    /** 待处理交互的 kind 是会话行会显示的那三种时，返回它的计数器键。 */
+    function workspacePendingCountKey(pendingInteraction) {
+      const kind = pendingInteraction?.kind
+      return typeof kind === 'string' && Object.hasOwn(PENDING_STATUS_COUNT_KEY, kind)
+        ? PENDING_STATUS_COUNT_KEY[kind]
+        : undefined
+    }
+
+    /** 已加载的 subagent 目录里还在跑的直属子会话数（与会话行的 runningSubagentCount 同口径）。 */
+    function workspaceRunningSubagentCount(sessionList, parentId, statusTable) {
+      const catalog = sessionList?.projectionsBySession?.[parentId]?.values?.subagentCatalog
+      if (!Array.isArray(catalog)) return 0
+      let count = 0
+      for (const child of catalog) {
+        const running = workspaceSessionStatus(statusTable, child.id)?.running
+          ?? sessionList?.byId?.[child.id]?.running
+        if (running === true) count += 1
+      }
+      return count
+    }
+
+    /**
+     * 一个会话在聚合里贡献的那一格。取会话行的**主状态**（不是全部隐藏标签）：
+     * 待处理交互是 warning，运行中或子代理运行中是 ongoing，未读完成失败是 error，
+     * 其余未读完成是 done；idle 不贡献（否则每个工作区都会常亮一个点）。
+     */
+    function workspaceSessionRecord(session, sessionList, statusTable) {
+      if (session === undefined || session === null || session.blank === true) return undefined
+      if (session.origin === 'subagent' || session.origin === 'side') return undefined
+      const status = workspaceSessionStatus(statusTable, session.id)
+      const pendingKey = workspacePendingCountKey(status?.pendingInteraction)
+      const title = oneLine(session.title) || oneLine(session.displayTitle) || ''
+      const updatedAt = Number.isFinite(session.updatedAt) ? session.updatedAt : 0
+      const base = { sessionId: session.id, title, updatedAt }
+      if (pendingKey !== undefined) return { ...base, rank: 0, count: pendingKey }
+      const running = status?.running ?? session.running === true
+      if (running === true || workspaceRunningSubagentCount(sessionList, session.id, statusTable) > 0) {
+        return { ...base, rank: 2, count: 'running' }
+      }
+      if (status?.completionUnread === true) {
+        return status.completionFailed === true
+          ? { ...base, rank: 1, count: 'failed' }
+          : { ...base, rank: 3, count: 'done' }
+      }
+      return undefined
+    }
+
+    /**
+     * 汇总每个工作区（含子孙工作区）的会话状态。
+     *
+     * @param workspaceSnapshot `workspaces.list.getSnapshot()`。
+     * @param sessionList `sessions.list.getSnapshot()`。
+     * @param statusTable `uiSession.sessionStatus.getSnapshot()`。
+     * @returns 工作区 id → 聚合结果；没有需要显示的状态时不出现。
+     */
+    function workspaceStatusAggregates(workspaceSnapshot, sessionList, statusTable) {
+      const items = Array.isArray(workspaceSnapshot?.items) ? workspaceSnapshot.items : []
+      const archived = new Set(
+        Array.isArray(workspaceSnapshot?.archivedSessionIds) ? workspaceSnapshot.archivedSessionIds : [],
+      )
+      const children = new Map()
+      for (const [workspaceId, parentId] of workspaceParentMap(items)) {
+        if (parentId === undefined) continue
+        const siblings = children.get(parentId)
+        if (siblings === undefined) children.set(parentId, [workspaceId])
+        else siblings.push(workspaceId)
+      }
+      const aggregates = new Map()
+      // 子工作区的规范化路径一定比祖先长；按路径长度从长到短就是自底向上。
+      const bottomUp = [...items].sort(
+        (left, right) => workspaceFolderPath(right.path).length - workspaceFolderPath(left.path).length,
+      )
+      for (const item of bottomUp) {
+        const counts = { approval: 0, planReview: 0, question: 0, running: 0, failed: 0, done: 0 }
+        let best
+        const consider = (record) => {
+          if (
+            best === undefined
+            || record.rank < best.rank
+            || (
+              record.rank === best.rank
+              && (
+                record.updatedAt > best.updatedAt
+                || (record.updatedAt === best.updatedAt && record.sessionId < best.sessionId)
+              )
+            )
+          ) {
+            best = record
+          }
+        }
+        for (const sessionId of Array.isArray(item.sessionIds) ? item.sessionIds : []) {
+          if (archived.has(sessionId)) continue
+          const record = workspaceSessionRecord(sessionList?.byId?.[sessionId], sessionList, statusTable)
+          if (record === undefined) continue
+          counts[record.count] += 1
+          consider(record)
+        }
+        let includesChildren = false
+        for (const childId of children.get(item.workspaceId) ?? []) {
+          const child = aggregates.get(childId)
+          if (child === undefined) continue
+          includesChildren = true
+          for (const [key] of WORKSPACE_STATUS_COUNTS) counts[key] += child.counts[key]
+          consider({
+            rank: child.rank,
+            updatedAt: child.targetUpdatedAt,
+            sessionId: child.target,
+            title: child.targetTitle,
+          })
+        }
+        if (best === undefined) continue
+        aggregates.set(item.workspaceId, {
+          state: WORKSPACE_STATUS_STATE_BY_RANK[best.rank],
+          counts,
+          target: best.sessionId,
+          targetTitle: best.title,
+          targetUpdatedAt: best.updatedAt,
+          rank: best.rank,
+          includesChildren,
+        })
+      }
+      return aggregates
+    }
+
+    /** 悬停与读屏共用的两行说明：各状态的会话数，以及点击会打开哪个会话。 */
+    function workspaceStatusText(aggregate, translate) {
+      const parts = []
+      for (const [key, textKey] of WORKSPACE_STATUS_COUNTS) {
+        const count = aggregate.counts?.[key] ?? 0
+        if (count > 0) parts.push(translate(textKey, { n: count }))
+      }
+      if (aggregate.includesChildren === true) parts.push(translate('includesChildren'))
+      const title = oneLine(aggregate.targetTitle) || translate('session.untitled')
+      return `${parts.join(' · ')}\n${translate('click.open', { title })}`
+    }
+
+    /** 宿主 StateDot 缺席（精简 profile）时的退路：同样的状态语义与令牌，动画从简。 */
+    function FallbackWorkspaceStatusDot(props) {
+      return h('span', {
+        className: props.state === 'ongoing' ? 'omd-wsSpinner' : 'omd-wsDot',
+        'data-state': props.state,
+        'aria-hidden': 'true',
+      })
+    }
+
+    /**
+     * 工作区行里的状态按钮。由自己的 React root 渲染进宿主的行 DOM（那里没有槽位
+     * 可挂），所以它只吃聚合结果、翻译与打开会话的动作，不依赖槽位 props。
+     */
+    function WorkspaceStatusButton(props) {
+      const { aggregate, translate, open } = props
+      const text = workspaceStatusText(aggregate, translate)
+      const dot = typeof PRIMITIVES.StateDot === 'function'
+        ? h(PRIMITIVES.StateDot, { state: aggregate.state })
+        : h(FallbackWorkspaceStatusDot, { state: aggregate.state })
+      const button = h('button', {
+        type: 'button',
+        className: 'omd-wsStatusButton',
+        'data-workspace-state': aggregate.state,
+        'aria-label': text.replace(/\n+/gu, ' '),
+        ...(typeof PRIMITIVES.Tooltip === 'function' ? {} : { title: text }),
+        onClick: (event) => {
+          // 工作区行本身点一下会展开/折叠；状态点只负责打开那个会话。
+          event.preventDefault()
+          event.stopPropagation()
+          open(aggregate.target)
+        },
+        onPointerDown: (event) => { event.stopPropagation() },
+      }, dot)
+      if (typeof PRIMITIVES.Tooltip !== 'function') return button
+      return h(PRIMITIVES.Tooltip, { label: text, side: 'bottom', delayMs: 400, portal: true }, button)
+    }
+
+    /** React 19 的根要 `react-dom/client`；React 18 或测试替身退回 `ReactDOM.createRoot`。 */
+    let workspaceStatusCreateRoot
+    try {
+      const client = require('react-dom/client')
+      if (typeof client?.createRoot === 'function') workspaceStatusCreateRoot = client.createRoot
+    } catch {
+      // 宿主模块表没有 react-dom/client 的旧环境：下面还有 ReactDOM.createRoot。
+    }
+    if (workspaceStatusCreateRoot === undefined) workspaceStatusCreateRoot = ReactDOM.createRoot
+
+    /**
+     * 在文档里盯着工作区行，把状态按钮插进去、跟着快照更新、卸载时清干净。
+     *
+     * 宿主的工作区行是 React 管理的，我们往里插的 `<span>` 并不在它的 fiber 树里；
+     * React 只会改写它自己的子节点，所以这个 span 会在重渲染后留着（整行被重建时
+     * 由 MutationObserver 再补）。行是否还有状态、是否被配置关掉，都以每次同步时的
+     * 快照为准：没有状态就把节点和 root 一起拆掉，不留空壳。
+     *
+     * @param ctx 已注入工作区、会话、会话状态与会话打开的客户端子上下文。
+     * @param translate 本功能词典的翻译函数（能代入 {n} 与 {title}）。
+     * @returns 卸载时断开观察、退订并卸载所有 root 的清理函数。
+     */
+    function installWorkspaceStatusButtons(ctx, translate) {
+      if (
+        typeof document === 'undefined'
+        || typeof document.createElement !== 'function'
+        || typeof MutationObserver === 'undefined'
+      ) {
+        return () => {}
+      }
+      const serviceOf = (name) => {
+        try {
+          return ctx.get?.(name)
+        } catch {
+          return undefined
+        }
+      }
+      /** 行元素 → { container, root, signature, ... }。行被宿主重建时按新行重新挂。 */
+      const entries = new Map()
+      let scheduled = false
+      let disposed = false
+      let observedForm
+      let stopForm
+      let observer
+
+      const localeRevision = () => {
+        const locale = serviceOf('locale') ?? ctx.locale
+        const snapshot = locale?.getSnapshot?.()
+        return snapshot?.revision ?? snapshot?.active ?? ''
+      }
+
+      const disposeEntry = (entry) => {
+        try {
+          entry.root.unmount()
+        } catch {
+          // 行被宿主拆掉时 root 可能已经随之消失，卸载失败也不该挡住下一行。
+        }
+        entry.container.remove()
+      }
+
+      const removeAll = () => {
+        for (const entry of entries.values()) disposeEntry(entry)
+        entries.clear()
+      }
+
+      const sync = () => {
+        if (disposed) return
+        followForm()
+        if (sectionEnabled(observedForm, 'workspaceStatus') === false) {
+          removeAll()
+          return
+        }
+        const workspaceSnapshot = serviceOf('workspaces')?.list?.getSnapshot?.()
+        const sessionList = serviceOf('sessions')?.list?.getSnapshot?.()
+        const statusTable = serviceOf('uiSession.sessionStatus')?.getSnapshot?.()
+        if (workspaceSnapshot === undefined || sessionList === undefined || statusTable === undefined) {
+          removeAll()
+          return
+        }
+        const aggregates = workspaceStatusAggregates(workspaceSnapshot, sessionList, statusTable)
+        const revision = localeRevision()
+        const seen = new Set()
+        for (const row of document.querySelectorAll('[data-row-key]')) {
+          const key = row.getAttribute('data-row-key')
+          if (typeof key !== 'string' || !key.startsWith('workspace:')) continue
+          const workspaceId = key.slice('workspace:'.length)
+          if (workspaceId === '') continue
+          const aggregate = aggregates.get(workspaceId)
+          if (aggregate === undefined) continue
+          let entry = entries.get(row)
+          if (entry !== undefined && entry.container.parentNode !== row) {
+            disposeEntry(entry)
+            entries.delete(row)
+            entry = undefined
+          }
+          if (entry === undefined) {
+            const container = document.createElement('span')
+            container.className = 'omd-wsStatus'
+            container.setAttribute('data-omd-workspace-status', '')
+            // 宿主把工作区行最后一项留给 hover 才出现的操作区；插在它前面、标题之后。
+            const last = row.lastElementChild
+            if (last === null) row.appendChild(container)
+            else row.insertBefore(container, last)
+            entry = { container, root: workspaceStatusCreateRoot(container), signature: undefined }
+            entries.set(row, entry)
+          }
+          seen.add(row)
+          const signature = JSON.stringify([
+            workspaceId,
+            aggregate.state,
+            aggregate.counts,
+            aggregate.target,
+            aggregate.targetTitle,
+            aggregate.includesChildren,
+            revision,
+          ])
+          if (entry.signature === signature) continue
+          entry.signature = signature
+          entry.root.render(h(WorkspaceStatusButton, {
+            aggregate,
+            translate,
+            open: (sessionId) => {
+              const workspaceUi = serviceOf('uiWorkspace')
+              if (typeof workspaceUi?.openSession === 'function') workspaceUi.openSession(sessionId)
+            },
+          }))
+        }
+        for (const [row, entry] of [...entries]) {
+          if (seen.has(row) && row.isConnected) continue
+          disposeEntry(entry)
+          entries.delete(row)
+        }
+      }
+
+      const schedule = () => {
+        if (scheduled || disposed) return
+        scheduled = true
+        Promise.resolve().then(() => {
+          scheduled = false
+          if (!disposed) sync()
+        })
+      }
+
+      /** 配置表单换了对象就换订阅；开关变化走 form.subscribe → schedule。 */
+      const followForm = () => {
+        let form
+        try {
+          form = configFormOf(ctx)
+        } catch {
+          form = undefined
+        }
+        if (form === observedForm) return
+        if (typeof stopForm === 'function') stopForm()
+        observedForm = form
+        stopForm = typeof form?.subscribe === 'function' ? form.subscribe(schedule) : undefined
+      }
+
+      const unsubscribers = []
+      const watch = (source) => {
+        if (source === undefined || source === null || typeof source.subscribe !== 'function') return
+        const stop = source.subscribe(schedule)
+        if (typeof stop === 'function') unsubscribers.push(stop)
+      }
+      watch(serviceOf('workspaces')?.list)
+      watch(serviceOf('sessions')?.list)
+      watch(serviceOf('uiSession.sessionStatus'))
+      watch(serviceOf('locale') ?? ctx.locale)
+
+      observer = new MutationObserver(() => { schedule() })
+      const observed = document.documentElement ?? document.body
+      if (observed !== null && observed !== undefined) {
+        observer.observe(observed, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['data-row-key'],
+        })
+      }
+
+      followForm()
+      schedule()
+      return () => {
+        disposed = true
+        observer.disconnect()
+        if (typeof stopForm === 'function') stopForm()
+        for (const stop of unsubscribers) {
+          try {
+            stop()
+          } catch {
+            // 一个订阅已经随宿主拆掉时不该挡住其余订阅与 DOM 的清理。
+          }
+        }
+        removeAll()
+      }
+    }
+
+    /**
+     * 注册工作区状态功能（独立子上下文，等会话状态与工作区服务就绪后才激活）。
+     * 语言资源与 DOM 观察者都挂在这个子上下文里，卸载时随之回收。
+     */
+    function registerWorkspaceStatus(ctx) {
+      ctx.effect(
+        () => ctx.locale.register(WORKSPACE_STATUS_NS, { zh: workspaceStatusZh, en: workspaceStatusEn }),
+        'oh-my-dsh: workspace status dictionaries',
+      )
+      const translate = ctx.locale.bind(WORKSPACE_STATUS_NS)
+      ctx.effect(
+        () => installWorkspaceStatusButtons(ctx, translate),
+        'oh-my-dsh: workspace status buttons',
+      )
+    }
+    //#endregion
+
     //#region 合并后的设置页
     const PAGE_NS = 'oh-my-dsh.page'
     const pageZh = {
@@ -3595,6 +4105,9 @@ window.__ModuleLoader__.load({
       sessionMessagingTitle: '会话消息',
       sessionMessagingDescription: '一个会话可以给另一个独立会话发消息，收件方也能回话。中继链最多 8 跳、单个回合最多 4 条，之后需要你在目标会话里接手。',
       sessionMessagingOff: '已关闭会话消息。已有会话不受影响。',
+      workspaceStatusTitle: '工作区状态',
+      workspaceStatusDescription: '侧栏的工作区行在标题后面显示一个聚合状态点，汇总这个工作区和它嵌套子工作区里的会话状态：等待用户处理、失败、运行中、未读完成。点状态点会打开其中最需要关注的会话；悬停可看各状态的会话数。',
+      workspaceStatusOff: '已关闭工作区状态。侧栏工作区行不再显示聚合状态点，已有会话不受影响。',
       on: '已开启',
       off: '已关闭',
       saveFailed: '保存失败：{error}',
@@ -3609,6 +4122,9 @@ window.__ModuleLoader__.load({
       sessionMessagingTitle: 'Session messages',
       sessionMessagingDescription: 'One conversation can message another independent conversation, and the receiver can answer. A relay chain stops after 8 hops (4 messages per turn) and asks you to continue it.',
       sessionMessagingOff: 'Session messages are off. Existing conversations are unaffected.',
+      workspaceStatusTitle: 'Workspace status',
+      workspaceStatusDescription: 'Sidebar workspace rows show an aggregate status dot after the title, combining sessions in the workspace and in its nested child workspaces: waiting for you, failed, running, and unread completions. Click the dot to open the session that needs attention most; hover to see counts for each state.',
+      workspaceStatusOff: 'Workspace status is off. Sidebar workspace rows show no aggregate status dot; existing conversations are unaffected.',
       on: 'On',
       off: 'Off',
       saveFailed: 'Could not save ({error})',
@@ -3645,6 +4161,7 @@ window.__ModuleLoader__.load({
       const messagingOn = useSectionEnabled(form, 'sessionMessaging')
       const workspaceOn = useSectionEnabled(form, 'workspaceMove')
       const dragOn = useSectionEnabled(form, 'dragReference')
+      const workspaceStatusOn = useSectionEnabled(form, 'workspaceStatus')
       const [pending, setPending] = React.useState(null)
       const [failure, setFailure] = React.useState(null)
 
@@ -3692,6 +4209,17 @@ window.__ModuleLoader__.load({
           notWritable: t('readOnly'),
           saveFailed: error => format(t('saveFailed'), { error }),
           body: h('p', { className: 'omd-setIntro' }, dragReference.t('settings.description')),
+        },
+        {
+          key: 'workspaceStatus',
+          on: workspaceStatusOn,
+          title: t('workspaceStatusTitle'),
+          offHint: t('workspaceStatusOff'),
+          labelOn: t('on'),
+          labelOff: t('off'),
+          notWritable: t('readOnly'),
+          saveFailed: error => format(t('saveFailed'), { error }),
+          body: h('p', { className: 'omd-setIntro' }, t('workspaceStatusDescription')),
         },
         {
           key: 'workspaceMove',
@@ -3793,6 +4321,12 @@ window.__ModuleLoader__.load({
       const history = registerHistory(ctx)
       const workspace = registerWorkspace(ctx)
       const dragReference = registerDragReference(ctx)
+      // 工作区状态点要等会话状态表与工作区服务就绪；精简 profile 缺服务时只是不显示，
+      // 不把其它功能一起卡住。子上下文随本插件卸载一起释放。
+      ctx.inject(
+        ['locale', 'workspaces', 'sessions', 'uiSession', 'uiSession.sessionStatus', 'uiWorkspace'],
+        child => registerWorkspaceStatus(child),
+      )
 
       ctx.effect(
         () => ctx.locale.register(PAGE_NS, { zh: pageZh, en: pageEn }),

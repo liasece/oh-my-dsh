@@ -631,7 +631,7 @@ test('设置页：写入落地前的配置推送不会把刚改的值冲掉', as
 
 /** 各功能共用的可写表单，写入后通知订阅者。 */
 function fakePageForm({ enabled } = {}) {
-  const state = { peakValley: true, candidates: true, history: true, sessionCreation: true, sessionMessaging: true, ...enabled }
+  const state = { peakValley: true, candidates: true, history: true, sessionCreation: true, sessionMessaging: true, workspaceStatus: true, ...enabled }
   const listeners = new Set()
   const writes = []
   const snapshot = () => ({

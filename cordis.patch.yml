@@ -19,5 +19,7 @@
           enabled: true
         dragReference:
           enabled: true
+        workspaceStatus:
+          enabled: true
         workspaceMove:
           enabled: true
