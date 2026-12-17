@@ -20,7 +20,7 @@
   "license": "MIT",
   "engines": {
     "node": ">=22",
-    "dsh": ">=0.2.2-rc.1 <0.3.0"
+    "dsh": "^0.3.0-rc.1"
   },
   "exports": {
     ".": "./index.js",
@@ -65,14 +65,15 @@
   },
   "scripts": {
     "test": "node --test --test-force-exit test/*.test.mjs",
-    "check": "node --check index.js && node --check client.js && node --check lib/shipped.js && node --check lib/remote.js && node --check lib/typert.js && node --check lib/service.js && node --check lib/peak-valley/index.js && node --check lib/candidates/index.js && node --check lib/history/index.js && node --check lib/drag-reference/config.js && node --check lib/workspace-move/config.js && node --check lib/session-creation/index.js && node --check lib/session-creation/tool.js && node --check lib/session-messaging/index.js && node --check lib/session-messaging/tool.js"
+    "check": "node --check index.js && node --check client.js && node --check lib/shipped.js && node --check lib/agent-tools.js && node --check lib/remote.js && node --check lib/typert.js && node --check lib/service.js && node --check lib/peak-valley/index.js && node --check lib/candidates/index.js && node --check lib/history/index.js && node --check lib/drag-reference/config.js && node --check lib/workspace-move/config.js && node --check lib/workspace-move/tool.js && node --check lib/session-creation/index.js && node --check lib/session-creation/tool.js && node --check lib/session-messaging/index.js && node --check lib/session-messaging/tool.js"
   },
   "peerDependencies": {
-    "@deepseek-ai/schemastery": "~3.18.5"
+    "@deepseek-ai/schemastery": "~3.20.0"
   },
   "devDependencies": {
-    "@deepseek-ai/dsh-typert-protocol": "0.2.2-rc.1",
-    "@deepseek-ai/schemastery": "3.18.5",
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/dsh-typert-protocol": "0.3.0-rc.1",
+    "@deepseek-ai/schemastery": "3.20.0",
     "jsdom": "^25.0.1",
     "react": "18.3.1",
     "react-dom": "18.3.1",

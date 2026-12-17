@@ -116,10 +116,7 @@ async function collect(exports, { remote, configForms, shortcuts } = {}) {
     remote: {
       $mount: async () => () => {},
       ...(remote ?? {
-        session: {
-          selectModel: async () => ({ ok: true, value: {} }),
-          modelCatalog: async () => ({ ok: true, value: { groups: CATALOG } }),
-        },
+        models: { catalog: async () => ({ ok: true, value: { groups: CATALOG } }) },
         // 设置页的工作区板块挂载时就要读列表；默认空列表，用例可覆盖。
         ohMyDsh: {
           workspaces: async () => ({ ok: true, value: { available: true, enabled: true, workspaces: [] } }),
@@ -265,10 +262,9 @@ test('打开开关不即时改模型位（避免在轮次中途换路由）', as
   const registrations = await collect(exports, {
     configForms: { get: () => form },
     remote: {
-      session: {
-        selectModel: async (request) => { calls.push(request); return { ok: true, value: {} } },
-        modelCatalog: async () => ({ ok: true, value: { groups: CATALOG } }),
-      },
+      models: { catalog: async () => ({ ok: true, value: { groups: CATALOG } }) },
+      // 0.2.2 的方法仍挂着替身：一旦有代码在这里改模型位，calls 会抓住它。
+      session: { selectModel: async (request) => { calls.push(request); return { ok: true, value: {} } } },
     },
   })
   const { component: Chip, options } = registrations.get('oh-my-dsh.peak-valley-toggle')
@@ -545,10 +541,7 @@ test('设置页：路由为空时不写入，只提示（目录为空也不能�
     configForms: { get: () => form },
     // 目录为空：下拉只有占位项，provider/model 只能是空字符串
     remote: {
-      session: {
-        selectModel: async () => ({ ok: true, value: {} }),
-        modelCatalog: async () => ({ ok: true, value: { groups: [] } }),
-      },
+      models: { catalog: async () => ({ ok: true, value: { groups: [] } }) },
     },
   })
   const { component: Settings, options } = registrations.get('oh-my-dsh')
@@ -727,10 +720,7 @@ test('设置页：工作区目录板块能列出、禁用活动中的工作区�
   const registrations = await collect(exports, {
     configForms: { get: () => form },
     remote: {
-      session: {
-        selectModel: async () => ({ ok: true, value: {} }),
-        modelCatalog: async () => ({ ok: true, value: { groups: CATALOG } }),
-      },
+      models: { catalog: async () => ({ ok: true, value: { groups: CATALOG } }) },
       ohMyDsh: {
         workspaces: async () => ({ ok: true, value: { available: true, enabled: true, workspaces } }),
         moveWorkspace: async request => {
@@ -795,10 +785,7 @@ test('设置页：宿主没有提供工作区接口时板块显示不支持，�
   const registrations = await collect(exports, {
     configForms: { get: () => form },
     remote: {
-      session: {
-        selectModel: async () => ({ ok: true, value: {} }),
-        modelCatalog: async () => ({ ok: true, value: { groups: CATALOG } }),
-      },
+      models: { catalog: async () => ({ ok: true, value: { groups: CATALOG } }) },
       ohMyDsh: {},
     },
   })

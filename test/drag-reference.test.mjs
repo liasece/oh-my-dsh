@@ -5,7 +5,8 @@
  *   - 会话行会变成宿主认识的 `dsh-session:` 引用（固定向量守住线格式）；
  *   - 工作区行给出名字、目录与 ID，芯片按目录引用显示；
  *   - 关掉开关后不再旁听任何拖动；
- *   - 自引用与会话条数上限在插入前就被挡住，并且说明原因。
+ *   - 自引用与会话条数上限在插入前就被挡住，并且说明原因；
+ *   - 0.3.0 宿主自己的会话拖动落区不会与插件重复插入。
  *
  * 这些用例不模拟整棵 Harness React 树，只按槽位注册契约把 inject 的产物当 props
  * 喂进去；拖放事件用 jsdom 的 MouseEvent 派发，因为客户端只读 `event.target`。
@@ -70,6 +71,7 @@ function loadClient() {
     get body() { return globalThis.document?.body },
     get head() { return globalThis.document?.head ?? { appendChild() {} } },
     querySelector: (selector) => globalThis.document?.querySelector(selector) ?? null,
+    querySelectorAll: (selector) => globalThis.document?.querySelectorAll(selector) ?? [],
     createElement: (tag) => globalThis.document?.createElement(tag) ?? { dataset: {}, remove() {} },
     addEventListener: (...args) => globalThis.document?.addEventListener(...args),
     removeEventListener: (...args) => globalThis.document?.removeEventListener(...args),
@@ -130,8 +132,9 @@ async function applyClient(exports, { configForms, remote, data } = {}) {
     shortcuts: { observeFixedInput: () => () => {} },
     remote: {
       $mount: async () => () => {},
+      // 0.3.0 起模型目录在 `models` 命名空间。
+      models: { catalog: async () => ({ ok: true, value: { groups: [] } }) },
       ...(remote ?? {}),
-      session: { selectModel: async () => ({ ok: true, value: {} }), modelCatalog: async () => ({ ok: true, value: { groups: [] } }) },
     },
     get: (name) => {
       if (name === 'configForms') return configForms
@@ -234,8 +237,8 @@ function buildDom({ rowKey, sessionId }) {
    * @param type 事件类型。
    * @param dataTransfer 可选的数据传输对象，`dragend` 用它读 `dropEffect`。
    */
-  const fire = (element, type, dataTransfer) => {
-    const event = new globalThis.window.MouseEvent(type, { bubbles: true, cancelable: true })
+  const fire = (element, type, dataTransfer, init) => {
+    const event = new globalThis.window.MouseEvent(type, { bubbles: true, cancelable: true, ...init })
     if (dataTransfer !== undefined) {
       Object.defineProperty(event, 'dataTransfer', { value: dataTransfer, configurable: true })
     }
@@ -267,7 +270,7 @@ function fakeSessionInput() {
 /**
  * 伪造宿主写进 `text/plain` 的那份数据。
  * @param key 行标识：会话行是会话 id，工作区行是工作区 id。
- * @param effectAllowed 拖动意图，宿主给的是 move。
+ * @param effectAllowed 拖动意图：工作区行是 move，会话行在 0.3.0 可排序时是 copyMove。
  */
 function fakeTransfer(key, effectAllowed = 'move') {
   return {
@@ -510,6 +513,85 @@ test('拖动引用：已经引用过的会话不再重复计数', async () => {
 
     assert.equal(sessionInput.inserted.length, 1, '同一个会话可以再拖一次')
     assert.deepEqual(sessionInput.notices, [])
+    await ui.unmount()
+  } finally {
+    dom.restore()
+  }
+})
+
+/** 把输入框卡片放在一个已知矩形里，好让落区用指针坐标判断归属。 */
+function placeCard(card) {
+  card.getBoundingClientRect = () => ({
+    left: 10, top: 10, right: 210, bottom: 110, width: 200, height: 100, x: 10, y: 10,
+    toJSON: () => ({}),
+  })
+}
+
+/** 造一个宿主的会话拖动落区（0.3.0 的 ui-reference 会把它 portal 到 body）。 */
+function hostZone(onDrop) {
+  const zone = globalThis.document.createElement('div')
+  zone.setAttribute('data-drop-zone', '')
+  zone.addEventListener('drop', onDrop)
+  globalThis.document.body.appendChild(zone)
+  return zone
+}
+
+test('拖动引用：宿主的会话落区上由插件插入，只插一条', async () => {
+  const dom = withDom()
+  try {
+    const sessionInput = fakeSessionInput()
+    const { ui } = await setUp({ sessionInput })
+    const { row, card, fire } = buildDom({ rowKey: 'session:s2', sessionId: 's1' })
+    placeCard(card)
+    let hostDrops = 0
+    const zone = hostZone(() => { hostDrops += 1 })
+
+    await ui.act(async () => { fire(row, 'dragstart') })
+    await ui.act(async () => { fire(zone, 'dragover', undefined, { clientX: 50, clientY: 50 }) })
+    assert.match(ui.container.textContent, /松开即可引用会话「会话 A」/, '插件自己的提示要出现')
+
+    await ui.act(async () => { fire(zone, 'drop', undefined, { clientX: 50, clientY: 50 }) })
+    assert.equal(sessionInput.inserted.length, 1, '插件插一条')
+    assert.equal(hostDrops, 0, '宿主的落区不该再收到这次 drop')
+    await ui.unmount()
+  } finally {
+    dom.restore()
+  }
+})
+
+test('拖动引用：会话引用到顶时，宿主的落区也要被拦下', async () => {
+  const dom = withDom()
+  try {
+    // 三条已有引用分别指向别的会话：再拖 s2 就超过宿主的上限。
+    const referenced = ['ImEi', 'ImIi', 'ImMi'].map((payload, index) => ({
+      occurrenceId: `o${index}`,
+      source: 'reference',
+      ref: `@[会话 ${index}](dsh-session:${payload})`,
+      offset: index * 10,
+      length: 10,
+      label: `会话 ${index}`,
+      appearance: 'session',
+      clipboardText: '',
+      invalid: false,
+    }))
+    const sessionInput = fakeSessionInput()
+    const { ui } = await setUp({
+      sessionInput,
+      input: { ...emptyInput, occurrences: referenced },
+    })
+    const { row, card, fire } = buildDom({ rowKey: 'session:s2', sessionId: 's1' })
+    placeCard(card)
+    let hostDrops = 0
+    const zone = hostZone(() => { hostDrops += 1 })
+
+    await ui.act(async () => { fire(row, 'dragstart') })
+    await ui.act(async () => { fire(zone, 'dragover', undefined, { clientX: 50, clientY: 50 }) })
+    assert.match(ui.container.textContent, /一条消息最多引用 3 个会话/)
+
+    await ui.act(async () => { fire(zone, 'drop', undefined, { clientX: 50, clientY: 50 }) })
+    assert.equal(hostDrops, 0, '宿主落区不该收到这次 drop')
+    assert.deepEqual(sessionInput.inserted, [], '超过上限不该插进草稿')
+    assert.deepEqual(sessionInput.notices, [{ level: 'error', text: '一条消息最多引用 3 个会话，先删掉一条再拖进来。' }])
     await ui.unmount()
   } finally {
     dom.restore()

@@ -92,7 +92,8 @@ async function collectRegistrations(exports, { sessions, remote, configForms, lo
     sessions: sessions ?? { binding: () => undefined },
     remote: {
       $mount: async () => () => {},
-      ...(remote ?? { session: { selectModel: async () => ({ ok: true, value: {} }) } }),
+      // 0.3.0 起模型目录在 `models` 命名空间；设置页挂载时会读一次。
+      ...(remote ?? { models: { catalog: async () => ({ ok: true, value: { groups: [] } }) } }),
     },
     // 合并后的 apply 在 mount 之后用 ctx.inject 等 remote.ohMyDsh；替身直接同步回调。
     inject: (deps, callback) => {
@@ -134,7 +135,7 @@ test('client.js 注册两处入口，且 id 稳定', async () => {
   const exports = loadClient()
   assert.equal(typeof exports.apply, 'function')
   assert.ok(Array.isArray(exports.inject))
-  for (const service of ['slots', 'locale', 'sessions', 'remote', 'remote.session']) {
+  for (const service of ['slots', 'locale', 'sessions', 'remote', 'remote.models']) {
     assert.ok(exports.inject.includes(service), `inject 需要 ${service}`)
   }
   // 会话服务用于「开启的瞬间把模型位切过去」，不再用于表达开关状态。
@@ -285,7 +286,8 @@ test('功能关掉时板块折叠，板块头与开关仍在', async () => {
   const candidatesBlock = blockOf(markup, 'candidates')
   assert.match(candidatesBlock, /data-open="false"/, '功能关闭的板块收起')
   assert.match(candidatesBlock, /aria-hidden="true"/, '收起的内容不暴露给读屏')
-  assert.match(candidatesBlock, /inert=""/, '收起的内容不能聚焦')
+  // 传入的是字符串 `'true'`：React 18 原样写成 inert="true"，React 19 归一成 inert=""。
+  assert.match(candidatesBlock, /inert="(?:true)?"/, '收起的内容不能聚焦')
   assert.match(candidatesBlock, /role="switch"/, '收起后开关还在，能再打开')
   assert.match(candidatesBlock, /settings.title/, '板块头仍显示标题')
   assert.match(candidatesBlock, /settings.enabledHint/, '收起时说明关掉后会发生什么')

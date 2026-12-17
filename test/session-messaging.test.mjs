@@ -9,6 +9,7 @@ import test from 'node:test'
 import { z } from 'zod'
 import { Config } from '../lib/session-messaging/index.js'
 import { registerMessageSession } from '../lib/session-messaging/tool.js'
+import { createEventBus, FakeAgentToolRegistry } from './support/agent-tools.mjs'
 
 function makeSession(id, { title, origin } = {}) {
   const session = {
@@ -34,6 +35,7 @@ function makeAgent(session, route = { provider: 'example', model: 'current' }) {
 }
 
 async function harness(t) {
+  const bus = createEventBus()
   const env = {
     enabled: true,
     plan: false,
@@ -53,13 +55,19 @@ async function harness(t) {
     visible: undefined,
   }
   const ctx = {
-    get: key => (key === 'planMode' ? { loggedActive: () => env.plan, selectedActive: () => env.plan } : undefined),
+    on: bus.on,
+    effect(factory) {
+      const disposable = factory()
+      return typeof disposable === 'function' ? disposable : () => {}
+    },
+    get: key => (key === 'planMode' ? { get: () => ({ active: env.plan }) } : key === 'subagents' ? { rootOf: agent => agent } : undefined),
     agents: {
       get: id => env.live.get(id),
+      list: () => [...env.live.values()],
       turnBoundaryOf: () => ({ lastStepStartSeq: env.step, lastTurn: env.turnCount }),
     },
     tools: {
-      register(tool, { when }) { env.tool = tool; env.visible = agent => when({ agent }) },
+      include(registry) { env.registry = registry },
     },
     sessionProjections: {
       async register(unit) {
@@ -102,13 +110,23 @@ async function harness(t) {
   await registerMessageSession(ctx, { enabled: { get: () => env.enabled } }, {
     z,
     defineTool: spec => spec,
+    AgentToolRegistry: FakeAgentToolRegistry,
     createUserMessage: value => ({ role: 'user', ...value }),
   })
+  env.tool = env.registry.tools.get('message_session')
   assert.equal(env.tool.name, 'message_session')
+  env.visible = agent => env.registry.get('message_session', agent) !== undefined
+  env.refresh = () => bus.emit('settings/document-updated', 'oh-my-dsh')
+  env.setEnabled = value => { env.enabled = value; env.refresh() }
+  env.setPlan = value => {
+    env.plan = value
+    bus.emit('session/event', env.parent.session, { type: 'plan/mode', data: { active: value } })
+  }
 
   const add = (id, meta) => {
     const agent = makeAgent(makeSession(id, meta))
     env.live.set(id, agent)
+    bus.emit('agent/created', { agent })
     return agent
   }
   env.add = add
@@ -161,19 +179,22 @@ test('同一步重放同一调用只投一次，新一步可以再发', async t 
 test('只有用户本人发起的回合能主动发；访客、计划模式、子代理会话与关掉的开关都不行', async t => {
   const h = await harness(t)
   assert.equal(h.visible(h.parent), true)
-  h.enabled = false
+  h.setEnabled(false)
   assert.equal(h.visible(h.parent), false)
   await assert.rejects(h.call({ session: 'session-target', message: 'x' }), /unavailable/)
-  h.enabled = true
-  h.plan = true
+  h.setEnabled(true)
+  assert.equal(h.visible(h.parent), true)
+  h.setPlan(true)
   assert.equal(h.visible(h.parent), false)
   await assert.rejects(h.call({ session: 'session-target', message: 'x' }), /unavailable/)
-  h.plan = false
+  h.setPlan(false)
+  assert.equal(h.visible(h.parent), true)
   for (const source of [{ kind: 'user', principal: { kind: 'guest' } }, { kind: 'agent-message' }, { kind: 'schedule' }]) {
     h.turn(h.parent, source)
     await assert.rejects(h.call({ session: 'session-target', message: 'x' }), /requires a request/)
   }
   h.parent.session.header.origin = 'subagent'
+  h.refresh()
   assert.equal(h.visible(h.parent), false)
   assert.equal(h.target.inbox.length, 0)
 })

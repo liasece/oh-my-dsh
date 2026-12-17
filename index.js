@@ -6,6 +6,7 @@ import * as history from './lib/history/index.js'
 import * as sessionCreation from './lib/session-creation/index.js'
 import * as sessionMessaging from './lib/session-messaging/index.js'
 import * as dragReferenceSection from './lib/drag-reference/config.js'
+import * as workspaceStatusSection from './lib/workspace-status/config.js'
 import * as workspaceMoveSection from './lib/workspace-move/config.js'
 import { createWorkspaceMove } from './lib/workspace-move/index.js'
 import { registerRelocateTool } from './lib/workspace-move/tool.js'
@@ -24,6 +25,7 @@ export const Config = Schema.object({
   sessionCreation: sessionCreation.Config,
   sessionMessaging: sessionMessaging.Config,
   dragReference: dragReferenceSection.Config,
+  workspaceStatus: workspaceStatusSection.Config,
   workspaceMove: workspaceMoveSection.Config,
 })
 
@@ -44,7 +46,7 @@ export function apply(ctx, config) {
   sessionCreation.apply(ctx, config?.sessionCreation)
   sessionMessaging.apply(ctx, config?.sessionMessaging)
   // 目录迁移需要工作区注册表与可写的域表；精简 profile 缺这些服务时不挂工具，页面照常可选。
-  ctx.inject(['tools', 'workspaceRegistry'], child => registerRelocateTool(child, workspaceMove))
+  ctx.inject(['tools', 'workspaceRegistry', 'agents'], child => registerRelocateTool(child, workspaceMove))
 
   // 本插件自带一页 OhMyDSH 设置，关掉宿主按 schema 自动生成的那一份，避免两处编辑同一批字段。
   ctx.inject(['settings'], child => {

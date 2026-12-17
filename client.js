@@ -852,13 +852,17 @@ window.__ModuleLoader__.load({
        *
        * 用于把「provider / model」做成下拉：能选就不该让人手打。
        * 读取失败不抛给界面，只让下拉退化成「只有当前值」。
+       *
+       * 0.3.0 起目录挂在 `models` Remote 命名空间（`@deepseek-ai/dsh-api-settings-controller`），
+       * 不再是 `session` 命名空间的方法；返回的 `groups` 形状没变，另外多了
+       * `default`、`routableProviders` 与 `failures`，这份下拉只用到 `groups`。
        * @returns {Promise<{groups: Array<{id: string, models: Array<{id: string, name: string}>}>}>}
        */
       let catalogOnce
       const loadCatalog = () => {
         if (catalogOnce !== undefined) return catalogOnce
         catalogOnce = Promise.resolve()
-          .then(() => ctx.remote.session.modelCatalog())
+          .then(() => ctx.remote.models.catalog())
           .then((response) => {
             if (!response.ok) throw new Error(`${response.error.code}: ${response.error.message}`)
             const groups = Array.isArray(response.value?.groups) ? response.value.groups : []
@@ -1921,6 +1925,28 @@ window.__ModuleLoader__.load({
         const visible = enabled && items !== null && items.length > 0 && draftEmpty && editable && !running
         const noteVisible = !visible && problem !== null && draftEmpty && editable && !running
 
+        /**
+         * 把键盘交回输入框。
+         *
+         * 0.3.0 起 dock 的 `inputActions` 只剩文本与插入点，焦点动作搬到了
+         * `conversation.input.for(actx)` 的输入门面上；点过候选按钮后不还焦点，
+         * 再按 Tab 就落不在输入框里，键盘采纳会失效。旧宿主的 `inputActions.focus`
+         * 仍然保留作兜底。
+         */
+        const focusComposer = React.useCallback(() => {
+          try {
+            const conversation = typeof ctx.get === 'function' ? ctx.get('conversation') : undefined
+            const actx = typeof ctx.sessions?.scope === 'function' ? ctx.sessions.scope(sessionId) : undefined
+            if (actx !== undefined && typeof conversation?.input?.for === 'function') {
+              conversation.input.for(actx).focus()
+              return
+            }
+          } catch {
+            // 输入门面不可用（精简 profile）：退回 dock 的旧动作面。
+          }
+          inputActions.focus?.()
+        }, [sessionId, inputActions])
+
         const accept = React.useCallback(index => {
           const text = items?.[index]
           if (text === undefined) return false
@@ -1937,8 +1963,8 @@ window.__ModuleLoader__.load({
           bySession.delete(sessionId)
           setItems(null)
           setProblem(null)
-          inputActions.focus?.()
-        }, [sessionId, inputActions])
+          focusComposer()
+        }, [sessionId, focusComposer])
 
         // 只有候选可见时才占用输入框里的 Tab；其余 Tab 用法保持原生。
         React.useEffect(() => {
@@ -1999,7 +2025,7 @@ window.__ModuleLoader__.load({
                 onMouseDown: keepFocus,
                 onClick: () => {
                   accept(index)
-                  inputActions.focus?.()
+                  focusComposer()
                 },
               }, text))),
             h('button', {
@@ -3199,6 +3225,37 @@ window.__ModuleLoader__.load({
         }
 
         /**
+         * 宿主的会话拖动落区盖住的是不是我们这个输入框。
+         *
+         * 0.3.0 的 `ui-reference` 自己也支持把会话行拖进输入框：它会在可接收的
+         * 输入框卡片上盖一个 portal 到 body 的 `[data-drop-zone]` 浮层并插入引用。
+         * 浮层在 DOM 上不属于任何会话，所以只能用指针坐标与自己的卡片矩形判断
+         * 归属；判错就会把别的会话的落点算到自己头上。
+         * @param event 拖动事件（`dragover` / `drop`）。
+         * @returns 指针确实落在本会话卡片内时返回那张卡片。
+         */
+        const ownCardUnderPointer = (event) => {
+          if (!(event.target instanceof Element)) return undefined
+          if (event.target.closest('[data-drop-zone]') === null) return undefined
+          if (typeof document.querySelectorAll !== 'function') return undefined
+          let owner
+          for (const candidate of document.querySelectorAll(CONVERSATION_ROOT)) {
+            if (candidate.getAttribute('data-conversation-session') === sessionId) {
+              owner = candidate
+              break
+            }
+          }
+          const card = owner?.querySelector(COMPOSER_CARD)
+          if (card === null || card === undefined) return undefined
+          if (typeof card.getBoundingClientRect !== 'function') return undefined
+          const rect = card.getBoundingClientRect()
+          const x = Number(event.clientX)
+          const y = Number(event.clientY)
+          if (!(x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom)) return undefined
+          return card
+        }
+
+        /**
          * 拒绝理由的两句话：提示条里一句短的，松手后留在输入框里一句完整的。
          * @param reason 判定给出的原因。
          * @param short 是否要拖动中的那句短话。
@@ -3324,11 +3381,15 @@ window.__ModuleLoader__.load({
             return typeof key === 'string' && key !== '' ? key : null
           }
 
-          /** 宿主给行的拖动意图是 move；拖动选中的文字多半是 copy 或 all。 */
+          /**
+           * 宿主给行的拖动意图：工作区行是 `move`，会话行在可排序时是 `copyMove`
+           * （0.3.0 起），不可排序时是 `copy`。拖动选中的文字多半是 `copy` 或 `all`，
+           * 这里不认 `copy`，以免把复制文字误当成行拖动。
+           */
           const looksLikeRowDrag = (dataTransfer) => {
             if (dataTransfer === null || dataTransfer === undefined) return false
             if (!Array.from(dataTransfer.types ?? []).includes('text/plain')) return false
-            return dataTransfer.effectAllowed === 'move'
+            return dataTransfer.effectAllowed === 'move' || dataTransfer.effectAllowed === 'copyMove'
           }
 
           /**
@@ -3382,6 +3443,22 @@ window.__ModuleLoader__.load({
            */
           const onDragOver = (event) => {
             const drag = rowDrag.current
+            // 0.3.0 的 ui-reference 也会给可接收的输入框盖一个会话拖动落区。插件
+            // 开启时由我们接手（本插件的开关、条数上限与提示才说了算）；插件关掉
+            // 时这个监听根本没挂，落区照常工作。这里在捕获阶段截住，别让宿主的
+            // 落区再插一条。
+            if (ownCardUnderPointer(event) !== undefined) {
+              if (drag === null || drag.payload === null || drag.payload.kind !== 'session') {
+                armed.current = null
+                show(null)
+                return
+              }
+              event.preventDefault()
+              event.stopPropagation()
+              armed.current = drag
+              show(hintFor(drag))
+              return
+            }
             const zone = zoneOf(event.target, sessionId)
             if (zone === 'out') {
               armed.current = null
@@ -3417,6 +3494,18 @@ window.__ModuleLoader__.load({
             const current = rowDrag.current
             // 落点上的那份数据最权威；dragstart 算好的载荷只有在它也认得出时才算数。
             const drag = current !== null && current.payload !== null ? current : (transferred ?? current)
+            // 宿主的会话拖动落区上不落两次：这一格由我们插入（或说明拒绝原因），
+            // 并且在捕获阶段截住，宿主的落区收不到这次 drop。
+            if (ownCardUnderPointer(event) !== undefined) {
+              armed.current = null
+              rowDrag.current = null
+              show(null)
+              if (drag === null || drag.payload === null || drag.payload.kind !== 'session') return
+              event.preventDefault()
+              event.stopPropagation()
+              settle(drag)
+              return
+            }
             const zone = zoneOf(event.target, sessionId)
             armed.current = null
             rowDrag.current = null
@@ -3682,7 +3771,9 @@ window.__ModuleLoader__.load({
               })),
             h('div', {
               className: 'omd-blockBody',
-              ...(block.on ? {} : { inert: '', 'aria-hidden': 'true' }),
+              // React 19 把 `inert` 当布尔属性：传空字符串会被当成 false 并告警。
+              // 传字符串 `'true'` 在 React 18/19 下都落成“属性存在”，两边行为一致。
+              ...(block.on ? {} : { inert: 'true', 'aria-hidden': 'true' }),
             },
               h('div', { className: 'omd-blockClip' },
                 h('div', { className: 'omd-blockContent' }, block.body))),
@@ -3728,10 +3819,11 @@ window.__ModuleLoader__.load({
     /**
      * 合并后需要的客户端服务。
      *
-     * 与原插件的并集：峰谷动态要 `sessions` 与 `remote.session`（模型目录），
-     * 候选与历史要 `shortcuts`（Tab / ↑ 的按键观察）。
+     * 与原插件的并集：峰谷动态要 `sessions` 与 `remote.models`（模型目录，
+     * 0.3.0 起由设置控制器的 `models` 命名空间提供），候选与历史要
+     * `shortcuts`（Tab / ↑ 的按键观察）。
      */
-    const SERVICES = ['slots', 'remote', 'shortcuts', 'sessions', 'locale', 'remote.session']
+    const SERVICES = ['slots', 'remote', 'shortcuts', 'sessions', 'locale', 'remote.models']
 
     return {
       inject: SERVICES,

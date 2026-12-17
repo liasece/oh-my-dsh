@@ -189,7 +189,7 @@ OhMyDSH 提供峰谷模型路由、提示词候选、输入历史、拖动引用
 
 - 输入历史召回的是线上文本，不是原始编辑态：`@` 引用的 chip、粘贴的图片都找不回来。
 - 提示词候选和输入历史都是只读的旁观者；它们不会改会话内容，也不会替你发消息。输入历史只读会话日志，不请求模型、不消耗模型额度；提示词候选每回合结束会请求一次模型，不需要时可在 OhMyDSH 页关掉。
-- 峰谷动态依赖「模型位」这条路：如果某个 provider 的模型不在 `modelCatalog` 里，设置页会保留配置值但无法选中它。
+- 峰谷动态依赖「模型位」这条路：如果某个 provider 的模型不在模型目录里（DSH 0.3.0 起是 `models` Remote 命名空间的 `catalog`），设置页会保留配置值但无法选中它。
 - 输入框控件和设置页使用 DSH Desktop / Web 的客户端槽位。会话创建、会话消息与工作区迁移都是宿主侧能力。
 - 会话消息是插件自己的一条通道：DSH 的 `send_message` 只认同一个 subagent 树，普通会话各是一棵树，宿主没有可以放宽的配置。因此投递用宿主给界面用的会话入口，授权、跳数上限和「不是用户本人发的」归属说明都由插件负责。
 - 工作区迁移是**离线语义**：运行中的工作区不能迁；迁移改的是 DSH 的记录，磁盘上的项目文件夹要自己搬（先关掉会话再搬）。
@@ -199,7 +199,7 @@ OhMyDSH 提供峰谷模型路由、提示词候选、输入历史、拖动引用
 ## 开发
 
 ```bash
-npm install                # 需要 react / react-dom / jsdom / zod / @deepseek-ai/schemastery
+npm install                # 需要 react / react-dom / jsdom / zod / @deepseek-ai/cordis / @deepseek-ai/schemastery
 npm test                   # node --test test/*.test.mjs
 ```
 

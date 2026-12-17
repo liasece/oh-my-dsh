@@ -266,6 +266,7 @@ test('宿主端口：列工作区、拒绝活动会话、迁移后对齐内存�
     sessionPaths: new Map([['session-aaa', oldPath], ['session-bbb', oldPath]]),
     headers: new Map([['session-aaa', { cwd: oldPath }]]),
     invalidSessionPaths: new Map([['session-aaa', oldPath]]),
+    missingSessionPaths: new Set(['session-bbb']),
     list: () => [entity],
     get: id => (id === entity.id ? entity : undefined),
   }
@@ -305,8 +306,10 @@ test('宿主端口：列工作区、拒绝活动会话、迁移后对齐内存�
   // 内存索引同步：否则下一次改名会把会话从工作区里剔掉。
   assert.equal(entity.record.path, newPath)
   assert.equal(registry.sessionPaths.get('session-aaa'), newPath)
-  assert.equal(registry.headers.has('session-aaa'), false)
+  // 0.3.0 的 getSessionHeaders() 直接读 headers；删掉条目会让它抛错，改为换成新 cwd。
+  assert.deepEqual(registry.headers.get('session-aaa'), { cwd: newPath })
   assert.equal(registry.invalidSessionPaths.has('session-aaa'), false)
+  assert.equal(registry.missingSessionPaths.has('session-bbb'), false)
 
   // 功能关掉后连列表都不读。
   const off = createWorkspaceMove(ctx, { enabled: { get: () => false } })

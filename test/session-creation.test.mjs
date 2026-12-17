@@ -7,11 +7,16 @@ import { z } from 'zod'
 import { isSentMessage } from '../lib/history/history.js'
 import { Config } from '../lib/session-creation/index.js'
 import { registerCreateSession } from '../lib/session-creation/tool.js'
+import { createEventBus, FakeAgentToolRegistry } from './support/agent-tools.mjs'
 
 async function harness(t) {
   const dir = await mkdtemp(join(tmpdir(), 'oh-my-dsh-session-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
-  const env = { enabled: true, plan: false, mode: 'workspace-write', approval: 'denied', approvals: [], live: new Map(), creations: [] }
+  const env = {
+    enabled: true, plan: false, mode: 'workspace-write', approval: 'denied', approvals: [],
+    live: new Map(), creations: [], owners: new Map(),
+  }
+  const bus = createEventBus()
   const workspaces = []
   for (const name of ['design', 'docs']) {
     const path = join(dir, name)
@@ -63,19 +68,38 @@ async function harness(t) {
       },
     },
     permissionPresets: { current: () => 'auto' },
-    planMode: { loggedActive: () => env.plan, selectedActive: () => env.plan },
+    planMode: { get: () => ({ active: env.plan }) },
+    // 0.3.0 用 subagent 树根表达运行归属：普通 Agent 返回自己，托管实例返回
+    // 树根，没有活跃归属的委派实例抛错。
+    subagents: {
+      rootOf: agent => {
+        const owner = env.owners.get(agent)
+        if (owner === 'unauthorized') {
+          const error = new Error('agent has no active runtime owner')
+          error.code = 'UNAUTHORIZED'
+          throw error
+        }
+        return owner ?? agent
+      },
+    },
   }
   const ctx = {
     get: key => services[key],
+    on: bus.on,
+    effect(factory) {
+      const disposable = factory()
+      return typeof disposable === 'function' ? disposable : () => {}
+    },
     agents: {
       get: id => env.live.get(id),
-      isOwnedBy: (id, owner) => env.live.get(id)?.owner === owner,
+      list: () => [...env.live.values()],
       turnBoundaryOf: () => ({ lastStepStartSeq: env.step }),
       async create(options) {
         env.creations.push(options)
         const child = makeAgent(options.sessionId, options.meta)
         await options.setup(child.ctx, child)
         env.live.set(child.id, child)
+        bus.emit('agent/created', { agent: child })
         return { agent: child }
       },
     },
@@ -84,7 +108,11 @@ async function harness(t) {
         return { stateOf: session => session.events.reduce(unit.apply, unit.init(session.header)) }
       },
     },
-    tools: { register(tool, { when }) { env.tool = tool; env.visible = agent => when({ agent }) } },
+    tools: {
+      include(registry) {
+        env.registry = registry
+      },
+    },
     workspaceRegistry: { list: () => workspaces, get: id => workspaces.find(ws => ws.id === id) },
     workingDirectory: {
       get: session => session.cwd,
@@ -96,7 +124,7 @@ async function harness(t) {
     },
   }
   await registerCreateSession(ctx, { enabled: { get: () => env.enabled } }, {
-    z, defineTool: spec => spec,
+    z, defineTool: spec => spec, AgentToolRegistry: FakeAgentToolRegistry,
     installModelSelection: () => {},
     createUserMessage: value => ({ role: 'user', ...value }),
     normalizeSessionTitle: title => title.trim(),
@@ -104,6 +132,15 @@ async function harness(t) {
     setSandboxMode: (session, mode) => session.append('sandbox/mode', { mode }),
     setApprovalPolicy: (session, policy) => session.append('approval/policy', { policy }),
   })
+  env.tool = env.registry.tools.get('create_session')
+  env.visible = agent => env.registry.get('create_session', agent) !== undefined
+  env.refresh = () => bus.emit('settings/document-updated', 'oh-my-dsh')
+  env.setEnabled = value => { env.enabled = value; env.refresh() }
+  env.setPlan = value => {
+    env.plan = value
+    bus.emit('session/event', parent.session, { type: 'plan/mode', data: { active: value } })
+  }
+  env.dispose = agent => bus.emit('agent/disposed', { agent })
   env.turn = (source = { kind: 'user' }, agent = parent) => {
     agent.session.append('turn/start', {})
     agent.session.append('user/message', { source }, { surfaceOp: 'append' })
@@ -126,6 +163,7 @@ test('普通会话收到独立任务，归入相同项目并继承工作目录�
   assert.equal(h.creations.length, 1)
   const [creation] = h.creations
   assert.equal(creation.parentAgent, undefined)
+  assert.equal(creation.ownerAgent, undefined)
   assert.equal(creation.seed, undefined)
   assert.deepEqual(creation.meta, { cwd: h.workspaces[0].path, agentPreset: 'writer' })
   assert.deepEqual(h.workspaces[0].sessionIds, [result.sessionId, 'source'])
@@ -150,25 +188,38 @@ test('普通会话收到独立任务，归入相同项目并继承工作目录�
 test('开关、调用身份和本轮消息来源在实际执行时生效', async t => {
   const h = await harness(t)
   assert.equal(h.visible(h.parent), true)
-  h.enabled = false
+  h.setEnabled(false)
   assert.equal(h.visible(h.parent), false)
   await assert.rejects(h.call(), /unavailable/)
-  h.enabled = true
+  h.setEnabled(true)
   await assert.rejects(h.call(undefined, { agent: undefined }), /unavailable/)
   h.parent.session.header.origin = 'subagent'
+  h.refresh()
   assert.equal(h.visible(h.parent), false)
   await assert.rejects(h.call(), /unavailable/)
   delete h.parent.session.header.origin
+  h.refresh()
+  assert.equal(h.visible(h.parent), true)
   const owner = { id: 'parent-of-legacy-session' }
   h.live.set(owner.id, owner)
   h.parent.session.header.parentSession = owner.id
-  h.parent.owner = owner
+  h.owners.set(h.parent, owner)
+  h.refresh()
   assert.equal(h.visible(h.parent), false)
-  delete h.parent.owner
+  h.owners.delete(h.parent)
+  h.refresh()
   assert.equal(h.visible(h.parent), true)
-  h.plan = true
+  // 没有活跃运行归属的委派实例：rootOf 抛 UNAUTHORIZED，同样不该看到工具。
+  h.owners.set(h.parent, 'unauthorized')
+  h.refresh()
+  assert.equal(h.visible(h.parent), false)
+  h.owners.delete(h.parent)
+  h.refresh()
+  h.setPlan(true)
+  assert.equal(h.visible(h.parent), false)
   await assert.rejects(h.call(), /unavailable/)
-  h.plan = false
+  h.setPlan(false)
+  assert.equal(h.visible(h.parent), true)
   for (const source of [{ kind: 'user', principal: { kind: 'guest' } }, { kind: 'agent-message' }, { kind: 'schedule' }]) {
     h.turn(source)
     await assert.rejects(h.call(), /current turn/)
@@ -177,6 +228,8 @@ test('开关、调用身份和本轮消息来源在实际执行时生效', async
   h.turn()
   const child = h.live.get((await h.call()).sessionId)
   h.live.delete(h.parent.id)
+  h.dispose(h.parent)
+  assert.equal(h.visible(h.parent), false)
   h.turn({ kind: 'user' }, child)
   assert.equal((await h.call(undefined, { agent: child })).started, true)
 })

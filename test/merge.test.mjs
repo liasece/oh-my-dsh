@@ -88,7 +88,7 @@ function loadClient() {
 }
 
 /** 收集一次 apply 的注册面。 */
-async function applyClient(exports, { configForms, remote, shortcuts } = {}) {
+async function applyClient(exports, { configForms, remote, shortcuts, conversation } = {}) {
   const slots = new Map()
   const dictionaries = new Map()
   const mounted = []
@@ -104,17 +104,21 @@ async function applyClient(exports, { configForms, remote, shortcuts } = {}) {
       },
       bind: (ns) => (key) => dictionaries.get(ns)?.zh?.[key] ?? key,
     },
-    sessions: { binding: () => undefined },
+    // 0.3.0 起 dock 的 inputActions 不再有 focus，组件要通过会话作用域拿输入门面。
+    sessions: { binding: () => undefined, scope: (sessionId) => ({ sessionId }) },
     shortcuts: shortcuts ?? { observeFixedInput: () => () => {} },
     remote: {
       $mount: async (spec) => {
         mounted.push(spec)
         return () => {}
       },
+      // 0.3.0 起模型目录在 `models` 命名空间。
+      models: { catalog: async () => ({ ok: true, value: { groups: [] } }) },
       ...(remote ?? {}),
-      session: { selectModel: async () => ({ ok: true, value: {} }), modelCatalog: async () => ({ ok: true, value: { groups: [] } }) },
     },
-    get: (name) => (name === 'configForms' ? configForms : name === 'shortcuts' ? shortcuts : undefined),
+    get: (name) => (name === 'configForms' ? configForms
+      : name === 'shortcuts' ? shortcuts
+        : name === 'conversation' ? conversation : undefined),
     slots: {
       inject: (slot, callback) => {
         callback()
@@ -139,7 +143,7 @@ async function applyClient(exports, { configForms, remote, shortcuts } = {}) {
 test('合并后：一个模块、一次挂载、四个 Remote 方法', async () => {
   const exports = loadClient()
   assert.equal(typeof exports.apply, 'function')
-  for (const service of ['slots', 'remote', 'shortcuts', 'sessions', 'locale', 'remote.session']) {
+  for (const service of ['slots', 'remote', 'shortcuts', 'sessions', 'locale', 'remote.models']) {
     assert.ok(exports.inject.includes(service), `inject 需要 ${service}`)
   }
   assert.ok(!exports.inject.includes('remote.ohMyDsh'), 'remote.ohMyDsh 由 apply 内部挂载后再等，不写在 inject 里')
@@ -329,6 +333,49 @@ test('输入历史：草稿为空时按 ↑ 召回最近一条；关掉后不接
 
     await ui.unmount()
   }
+})
+
+test('提示词候选：点候选后把焦点交回输入门面', async () => {
+  const focused = []
+  const form = fakeForm({ candidates: { enabled: { get: () => true }, maxSuggestions: { get: () => 2 }, historyMessages: { get: () => 12 } } })
+  const { slots } = await applyClient(loadClient(), {
+    configForms: { get: () => form },
+    // 0.3.0：焦点动作在 conversation.input.for(actx) 上，不在 dock 的 inputActions 里。
+    conversation: { input: { for: (actx) => ({ focus: () => { focused.push(actx.sessionId) } }) } },
+    remote: {
+      ohMyDsh: {
+        candidates: async () => ({ ok: true, value: { suggestions: ['候选一'], reason: 'ok' } }),
+        history: async () => ({ ok: true, value: { messages: [] } }),
+      },
+    },
+  })
+
+  const entry = slots.get('conversation.input.dock#oh-my-dsh.candidates')
+  const inserted = []
+  const ui = await mount(entry.component, {
+    ...entry.options.inject(),
+    sessionId: 's1',
+    useSession: (selector) => selector({ running: false }),
+    useInput: (selector) => selector({ draft: '', phase: 'plain', attachmentIds: [] }),
+    inputActions: {
+      setDraft() {},
+      insertText: (text) => { inserted.push(text); return true },
+      captureInsertion: () => ({ start: 0, end: 0, draftRev: 0 }),
+      // 旧宿主的 focus 仍在替身里：组件应当优先走输入门面。
+      focus() {},
+    },
+    t: (key) => key,
+  })
+  await ui.act(async () => { await Promise.resolve() })
+  const chip = ui.container.querySelector('.dpc-chip')
+  assert.ok(chip !== null, '候选应渲染成按钮')
+  await ui.act(async () => {
+    chip.dispatchEvent(new ui.dom.window.MouseEvent('click', { bubbles: true }))
+  })
+
+  assert.deepEqual(inserted, ['候选一'], '点候选要写进草稿')
+  assert.deepEqual(focused, ['s1'], '焦点要交回该会话的输入门面')
+  await ui.unmount()
 })
 
 test('提示词候选：关掉后不请求，也不渲染', async () => {
