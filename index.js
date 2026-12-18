@@ -2,7 +2,6 @@
 import { importShipped } from './lib/shipped.js'
 import * as peakValley from './lib/peak-valley/index.js'
 import * as candidates from './lib/candidates/index.js'
-import * as history from './lib/history/index.js'
 import * as sessionCreation from './lib/session-creation/index.js'
 import * as sessionMessaging from './lib/session-messaging/index.js'
 import * as dragReferenceSection from './lib/drag-reference/config.js'
@@ -21,7 +20,6 @@ export const inject = ['llm', 'sessions', 'typert']
 export const Config = Schema.object({
   peakValley: peakValley.Config,
   candidates: candidates.Config,
-  history: history.Config,
   sessionCreation: sessionCreation.Config,
   sessionMessaging: sessionMessaging.Config,
   dragReference: dragReferenceSection.Config,
@@ -37,12 +35,11 @@ export function apply(ctx, config) {
   const sections = {
     peakValley: config?.peakValley ?? {},
     candidates: config?.candidates ?? {},
-    history: config?.history ?? {},
   }
 
   peakValley.apply(ctx, sections.peakValley)
   const workspaceMove = createWorkspaceMove(ctx, config?.workspaceMove ?? {})
-  registerService(ctx, { candidates: sections.candidates, history: sections.history, workspaceMove })
+  registerService(ctx, { candidates: sections.candidates, workspaceMove })
   sessionCreation.apply(ctx, config?.sessionCreation)
   sessionMessaging.apply(ctx, config?.sessionMessaging)
   // 目录迁移需要工作区注册表与可写的域表；精简 profile 缺这些服务时不挂工具，页面照常可选。

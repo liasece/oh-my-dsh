@@ -261,6 +261,13 @@ test('宿主端口：列工作区、拒绝活动会话、迁移后对齐内存�
     get title() { return this.record.title },
     get path() { return this.record.path },
     get sessionIds() { return this.record.sessionIds },
+    getSessionHeaders() {
+      return this.sessionIds.map(id => {
+        const header = registry.headers.get(id)
+        if (header === undefined) throw new Error(`missing session header: ${id}`)
+        return header
+      })
+    },
   }
   const registry = {
     sessionPaths: new Map([['session-aaa', oldPath], ['session-bbb', oldPath]]),
@@ -308,12 +315,53 @@ test('宿主端口：列工作区、拒绝活动会话、迁移后对齐内存�
   assert.equal(registry.sessionPaths.get('session-aaa'), newPath)
   // 0.3.0 的 getSessionHeaders() 直接读 headers；删掉条目会让它抛错，改为换成新 cwd。
   assert.deepEqual(registry.headers.get('session-aaa'), { cwd: newPath })
+  assert.equal(registry.headers.get('session-bbb')?.cwd, newPath, '缺失的索引项从计划里的原头部补齐')
   assert.equal(registry.invalidSessionPaths.has('session-aaa'), false)
   assert.equal(registry.missingSessionPaths.has('session-bbb'), false)
 
   // 功能关掉后连列表都不读。
   const off = createWorkspaceMove(ctx, { enabled: { get: () => false } })
   assert.deepEqual(await off.list(), { available: true, enabled: false, workspaces: [] })
+})
+
+test('宿主端口：索引形状不是预期 Map 时不半改 record 和索引', async (t) => {
+  const { root, oldPath, newPath } = await fixture(t)
+  const record = { id: 'ws-1', path: oldPath, title: 'old', sessionIds: ['session-aaa', 'session-bbb'] }
+  const entity = {
+    id: 'ws-1',
+    record,
+    get title() { return this.record.title },
+    get path() { return this.record.path },
+    get sessionIds() { return this.record.sessionIds },
+  }
+  const registry = {
+    sessionPaths: new Map([['session-aaa', oldPath], ['session-bbb', oldPath]]),
+    // 0.3.0 里这里是 Map；换成坏形状时宁可只报告"需要重启"，不能只改一半。
+    headers: [],
+    invalidSessionPaths: new Map(),
+    missingSessionPaths: new Set(),
+    list: () => [entity],
+    get: id => (id === entity.id ? entity : undefined),
+  }
+  const table = { updates: [], async update(id, patch) { this.updates.push({ id, patch: patch(this.record) }) } }
+  Object.defineProperty(table, 'record', { value: entity.record, writable: true })
+  const ctx = {
+    get(key) {
+      if (key === 'workspaceRegistry') return registry
+      if (key === 'sessions') return { list: () => [] }
+      if (key === 'sessionPersistence') return { config: { root } }
+      if (key === 'storageDomain') return { get: name => (name === 'workspace' ? { table: () => table } : undefined) }
+      return undefined
+    },
+  }
+  const port = createWorkspaceMove(ctx, { enabled: { get: () => true } })
+  const report = await port.move({ workspaceId: 'ws-1', targetPath: newPath })
+
+  assert.equal(report.reindexed, false, '形状不完整就交给重启重建索引')
+  assert.equal(entity.record.path, oldPath, '不能只改 record.path')
+  assert.equal(registry.sessionPaths.get('session-aaa'), oldPath, '内存索引保持原样')
+  assert.equal(registry.sessionPaths.get('session-bbb'), oldPath, '内存索引保持原样')
+  assert.equal(table.updates.length, 1, '磁盘上的工作区记录已经写好')
 })
 
 test('宿主端口：缺少注册表时列表报告不可用，迁移给出 code', async (t) => {

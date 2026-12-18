@@ -26,7 +26,7 @@ const CFG = {
 }
 
 /** 假宿主：只记录事件监听。 */
-function fakeCtx({ agents, controller, settings } = {}) {
+function fakeCtx({ agents, controller, settings, llm } = {}) {
   const listeners = []
   const timers = []
   const ctx = {
@@ -51,6 +51,7 @@ function fakeCtx({ agents, controller, settings } = {}) {
       if (name === 'agents') return agents
       if (name === 'sessionController') return controller
       if (name === 'settings') return settings
+      if (name === 'llm') return llm
       return undefined
     },
   }
@@ -485,4 +486,96 @@ test('功能关掉期间用户手动换模型也不写配置', async () => {
   entry.listener(session, { type: 'model/selection', data: { provider: 'a', model: 'b' } })
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(settings.updates.length, 0)
+})
+
+test('0.3.0 起直接写 agent.model.select：先校验路由，不碰全局默认模型', async () => {
+  const session = fakeSession({ selection: { provider: 'p-user', model: 'user-picked' } })
+  const selects = []
+  const checks = []
+  const controllerCalls = []
+  const agent = {
+    session,
+    model: {
+      current: () => ({ provider: 'p-user', model: 'user-picked' }),
+      select: (selection) => { selects.push(selection) },
+    },
+  }
+  const llm = {
+    async isModelInCatalog(provider, model) {
+      checks.push(['catalog', provider, model])
+      return true
+    },
+    async resolveCallConfig(config) {
+      checks.push(['config', config.provider, config.model])
+      return config
+    },
+  }
+  const controller = { selectModel: (request) => { controllerCalls.push(request); return Promise.resolve({}) } }
+  const { ctx } = fakeCtx({ agents: { list: () => [agent] }, controller, llm })
+  plugin.apply(ctx, CFG)
+  await new Promise((resolve) => setImmediate(resolve))
+
+  const target = plugin.routeAt(readConfig(CFG))
+  assert.deepEqual(selects, [{ provider: target.provider, model: target.model }])
+  assert.equal(controllerCalls.length, 0, '不能走会改全局默认模型的 sessionController.selectModel')
+  assert.deepEqual(checks, [
+    ['catalog', target.provider, target.model],
+    ['config', target.provider, target.model],
+  ])
+})
+
+test('agent.model.current 优先于已弃用的 snapshotEvents 回退', async () => {
+  const session = fakeSession({ selection: { provider: 'stale', model: 'stale' } })
+  const selects = []
+  const agent = {
+    session,
+    model: {
+      current: () => ({ provider: 'current', model: 'current' }),
+      select: (selection) => { selects.push(selection) },
+    },
+  }
+  const { ctx } = fakeCtx({ agents: { list: () => [agent] } })
+  plugin.apply(ctx, CFG)
+  await new Promise((resolve) => setImmediate(resolve))
+  const target = plugin.routeAt(readConfig(CFG))
+  assert.deepEqual(selects, [{ provider: target.provider, model: target.model }])
+})
+
+test('正在进行的轮次按 turnBoundaryOf 判断，不依赖见过 turn/start', async () => {
+  const calls = []
+  const controller = { selectModel: (request) => { calls.push(request); return Promise.resolve({}) } }
+  const session = fakeSession({ selection: { provider: 'picked', model: 'picked' } })
+  const boundary = { openTurnStartSeq: 5 }
+  let openTurnStartSeq = boundary.openTurnStartSeq
+  const agents = {
+    list: () => [{ session }],
+    turnBoundaryOf: () => ({ ...boundary, openTurnStartSeq }),
+  }
+  const { ctx, listeners } = fakeCtx({ agents, controller })
+  plugin.apply(ctx, CFG)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(calls.length, 0, '启动时轮次还开着，先不写模型位')
+
+  openTurnStartSeq = null
+  const doc = listeners.find((item) => item.name === 'settings/document-updated')
+  doc.listener('oh-my-dsh')
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(calls.length, 1, '轮次结束后公开投影说可以写，就对齐')
+})
+
+test('只改 reasoningEffort 也算用户手动接管，不会一直被拉回时段路由', async () => {
+  const settings = fakeSettings()
+  const controller = { selectModel: () => Promise.resolve({}) }
+  const session = fakeSession({ selection: { provider: 'picked', model: 'picked' } })
+  const { ctx, listeners } = fakeCtx({ agents: { list: () => [{ session }] }, controller, settings })
+  plugin.apply(ctx, CFG)
+  await new Promise((resolve) => setImmediate(resolve))
+
+  const target = plugin.routeAt(readConfig(CFG))
+  const entry = listeners.find((item) => item.name === 'session/event')
+  entry.listener(session, { type: 'model/selection', data: { ...target, reasoningEffort: 'high' } })
+  await new Promise((resolve) => setImmediate(resolve))
+
+  assert.equal(settings.updates.length, 1, '只改 effort 也是用户拿回控制权')
+  assert.deepEqual(settings.updates[0].patch, { peakValley: { sessions: {} } })
 })

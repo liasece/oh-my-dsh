@@ -1,8 +1,8 @@
 /**
  * `message_session` 的宿主行为：目标解析、本轮授权、投递与回复通道、中继上限。
  *
- * 替身只实现工具真正用到的那几个服务，边界条件（归档、子代理会话、持久化
- * 不确认）用开关模拟；这些用例不碰真实 DSH 的会话日志。
+ * 替身只实现工具真正用到的那几个服务，边界条件（归档、子代理会话、等待恢复
+ * 期间取消或归档）用开关模拟；这些用例不碰真实 DSH 的会话日志。
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
@@ -45,10 +45,8 @@ async function harness(t) {
     resolvable: new Map(),
     busy: new Set(),
     missing: new Set(),
-    flush: true,
-    flushError: undefined,
+    resolveGate: undefined,
     resolveCalls: [],
-    flushes: [],
     step: 1,
     turnCount: 0,
     tool: undefined,
@@ -92,26 +90,21 @@ async function harness(t) {
     sessionController: {
       async resolveAgent(id) {
         env.resolveCalls.push(id)
+        if (env.resolveGate !== undefined) await env.resolveGate
         if (env.busy.has(id)) return { error: { code: 'session/agent-busy', message: `session "${id}" is owned by subagent routing` } }
         if (env.missing.has(id)) return { error: { code: 'session/not-found', message: `session "${id}" does not exist` } }
         const agent = env.live.get(id) ?? env.resolvable.get(id)
         return agent === undefined ? { error: { code: 'session/not-found', message: `session "${id}" does not exist` } } : { agent }
       },
     },
-    sessions: {
-      async flush(session) {
-        env.flushes.push(session.id)
-        if (env.flushError !== undefined) throw env.flushError
-        return env.flush
-      },
-    },
     workspaceRegistry: { get archivedSessionIds() { return env.archived } },
   }
+  let messageSeq = 0
   await registerMessageSession(ctx, { enabled: { get: () => env.enabled } }, {
     z,
     defineTool: spec => spec,
     AgentToolRegistry: FakeAgentToolRegistry,
-    createUserMessage: value => ({ role: 'user', ...value }),
+    createUserMessage: value => ({ id: `message-${++messageSeq}`, role: 'user', ...value }),
   })
   env.tool = env.registry.tools.get('message_session')
   assert.equal(env.tool.name, 'message_session')
@@ -152,16 +145,15 @@ test('用户回合可以把消息投给另一个独立会话，正文带发送�
   const h = await harness(t)
   assert.equal(Config({}).enabled.get(), true)
   const result = await h.call({ session: '文档审阅', message: '检查 README 的安装步骤' })
-  assert.deepEqual(result, { sessionId: 'session-target', title: '文档审阅', durable: true })
+  assert.deepEqual(result, { sessionId: 'session-target', title: '文档审阅', messageId: 'message-1' })
   assert.deepEqual(h.resolveCalls, ['session-target'])
-  assert.deepEqual(h.flushes, ['session-target'])
   const [message] = h.target.inbox
   assert.equal(message.role, 'user')
   assert.deepEqual(message.source, { kind: 'agent-message', form: 'relay', senderSessionId: 'session-parent' })
-  assert.match(message.content[0].text, /"主会话" \(session-parent\)/)
-  assert.match(message.content[0].text, /not by the user/)
-  assert.match(message.content[0].text, /message_session\(\{ session: "session-parent"/)
-  assert.ok(message.content[0].text.endsWith('检查 README 的安装步骤'))
+  assert.deepEqual(message.content, [
+    { type: 'text', text: 'Session session-parent sent a message: ' },
+    { type: 'text', text: '检查 README 的安装步骤' },
+  ])
 })
 
 test('同一步重放同一调用只投一次，新一步可以再发', async t => {
@@ -205,7 +197,7 @@ test('收到 relay 的回合只能回复发送方，不能发给第三方', asyn
   h.step++
   h.turn(h.target, { kind: 'agent-message', senderSessionId: 'session-parent' })
   const reply = await h.call({ session: 'session-parent', message: '收到，正在处理' }, { speaker: h.target })
-  assert.deepEqual(reply, { sessionId: 'session-parent', title: '主会话', durable: true })
+  assert.deepEqual(reply, { sessionId: 'session-parent', title: '主会话', messageId: 'message-2' })
   assert.equal(h.parent.inbox.length, 1)
   assert.equal(h.parent.inbox[0].source.senderSessionId, 'session-target')
 
@@ -306,16 +298,44 @@ test('空消息、超长消息与取消的调用不会投递', async t => {
   assert.equal(h.target.inbox.length, 0)
 })
 
-test('投递后持久化没确认时如实回报 durable=false，而不是假装成功', async t => {
+test('等待冷会话恢复时被取消：立即停手，不把消息投进收件箱', async t => {
   const h = await harness(t)
-  h.flush = false
-  assert.equal((await h.call({ session: 'session-target', message: 'a' })).durable, false)
-  h.step++
-  h.flushError = new Error('disk full')
-  assert.equal((await h.call({ session: 'session-target', message: 'b' })).durable, false)
-  assert.equal(h.target.inbox.length, 2)
-  const [block] = h.tool.output.render({}, { sessionId: 'session-target', title: '文档审阅', durable: false })
-  assert.match(block.text, /has not acknowledged/)
+  let release
+  h.resolveGate = new Promise((resolve) => { release = resolve })
+  const controller = new AbortController()
+  const pending = h.call({ session: 'session-target', message: 'hello' }, { signal: controller.signal })
+  for (let i = 0; i < 1000 && h.resolveCalls.length === 0; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  assert.equal(h.resolveCalls.length, 1, '应已经卡在恢复目标会话')
+  controller.abort(new Error('stopped'))
+  release()
+  await assert.rejects(pending, /stopped/)
+  assert.equal(h.target.inbox.length, 0, '取消后不能再投递')
+})
+
+test('等待冷会话恢复期间目标被归档：回来后重新检查并拒绝投递', async t => {
+  const h = await harness(t)
+  let release
+  h.resolveGate = new Promise((resolve) => { release = resolve })
+  const pending = h.call({ session: 'session-target', message: 'hello' })
+  for (let i = 0; i < 1000 && h.resolveCalls.length === 0; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  assert.equal(h.resolveCalls.length, 1, '应已经卡在恢复目标会话')
+  h.archived.push('session-target')
+  release()
+  await assert.rejects(pending, /archived/)
+  assert.equal(h.target.inbox.length, 0, '已归档的目标不能再投递')
+})
+
+test('回执是收件箱接受的消息 id，渲染也明确说明语义', async t => {
+  const h = await harness(t)
+  const result = await h.call({ session: 'session-target', message: 'a' })
+  assert.equal(result.messageId, 'message-1')
+  const [block] = h.tool.output.render({}, { sessionId: 'session-target', title: '文档审阅', messageId: result.messageId })
+  assert.match(block.text, /message-1/)
+  assert.match(block.text, /accepted into the inbox/)
 })
 
 test('冷会话通过 resolveAgent 取到 Agent 后同样可投递', async t => {

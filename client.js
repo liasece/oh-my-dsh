@@ -1,5 +1,5 @@
 /**
- * 浏览器入口提供输入框控件和统一设置页。候选与历史共用一次 Typert 挂载。
+ * 浏览器入口提供输入框控件和统一设置页。候选与工作区目录方法共用一次 Typert 挂载。
  * 创建会话由宿主的 agent 工具执行，浏览器只负责它的设置开关。
  */
 window.__ModuleLoader__.load({
@@ -12,7 +12,7 @@ window.__ModuleLoader__.load({
 
     /** 插件包名，也是 profile 里的条目 id 与设置命名空间。 */
     const PACKAGE = 'oh-my-dsh'
-    /** 输入框上方那一行（提示词候选与输入历史共用）。 */
+    /** 输入框上方那道提示词候选条。 */
     const DOCK_SLOT = 'conversation.input.dock'
 
     //#region Typert remote info（取自 @deepseek-ai/dsh-typert-protocol/remote-info，MIT）
@@ -122,21 +122,6 @@ window.__ModuleLoader__.load({
       },
       required: ['suggestions', 'reason'],
     }
-    const HISTORY_REQUEST_JSON = {
-      type: 'object',
-      properties: {
-        sessionId: { type: 'string', description: '要读取历史的会话。' },
-        limit: { type: 'number', description: '最多往回翻多少条自己发过的消息，取值 1–200。' },
-      },
-      required: ['sessionId'],
-    }
-    const HISTORY_RESULT_JSON = {
-      type: 'object',
-      properties: {
-        messages: { type: 'array', items: { type: 'string' } },
-      },
-      required: ['messages'],
-    }
     const WORKSPACES_RESULT_JSON = {
       type: 'object',
       properties: {
@@ -197,7 +182,6 @@ window.__ModuleLoader__.load({
     }
 
     let candidatesRequest, strictCandidatesRequest, candidatesResult
-    let historyRequest, strictHistoryRequest, historyResult
     let workspacesResult, moveRequest, strictMoveRequest, moveResult
     const TYPERT_REMOTE = createTypertRemoteInfo({
       package: PACKAGE,
@@ -230,35 +214,6 @@ window.__ModuleLoader__.load({
             create: () => (candidatesResult ??= z.object({ suggestions: z.array(z.string()), reason: z.string() })),
             description: '候选列表，空数组表示本轮不展示。',
             jsonSchema: CANDIDATES_RESULT_JSON,
-          },
-        },
-        'ohMyDsh/history': {
-          service: 'ohMyDsh',
-          description: '读取一个会话里用户发送过的消息文本，供输入框按 ↑ 召回。',
-          invocation: { kind: 'direct' },
-          parameters: [{
-            name: 'request',
-            description: '会话与条数上限。',
-            source: 'json',
-            codec: {
-              mode: 'strict',
-              typeSymbol: `${PACKAGE}/types#HistoryRequest`,
-              create: () => (historyRequest ??= z.object({ sessionId: z.string(), limit: z.number().optional() })),
-              jsonSchema: { ...HISTORY_REQUEST_JSON, additionalProperties: true },
-            },
-            strictCodec: {
-              mode: 'strict',
-              typeSymbol: `${PACKAGE}/types#HistoryRequest`,
-              create: () => (strictHistoryRequest ??= z.strictObject({ sessionId: z.string(), limit: z.number().optional() })),
-              jsonSchema: { ...HISTORY_REQUEST_JSON, additionalProperties: false },
-            },
-          }],
-          result: {
-            mode: 'strict',
-            typeSymbol: `${PACKAGE}#ohMyDsh/history:result`,
-            create: () => (historyResult ??= z.object({ messages: z.array(z.string()) })),
-            description: '用户消息文本，最早的一条在前；没有历史时是空数组。',
-            jsonSchema: HISTORY_RESULT_JSON,
           },
         },
         'ohMyDsh/workspaces': {
@@ -2223,394 +2178,6 @@ window.__ModuleLoader__.load({
     }
 
 
-    //#region 输入历史：文案与条数上限
-    const HISTORY_NS = 'oh-my-dsh.history'
-    /** 默认一次往回翻多少条：与原 dsh-prompt-history 的运行值一致。 */
-    const DEFAULT_LIMIT = 100
-    /**
-     * 向宿主请求条数时给的上界。
-     *
-     * 真正的条数由配置里的 `history.limit` 决定（宿主侧裁剪），这里只保证请求
-     * 不会超过 schema 允许的最大值。
-     */
-    const HISTORY_LIMIT = 200
-
-    const historyZh = {
-      'settings.title': '输入历史',
-      'settings.intro': '草稿为空时按 ↑ 召回你自己在本会话发过的上一条消息，继续按 ↑ 往前翻、按 ↓ 往后翻。助手、子 Agent 与框架注入的内容不会进入历史；召回只填进输入框，不会直接发送。',
-      'settings.enabled': '功能开关',
-      'settings.enabledHint': '关掉后 ↑/↓ 恢复编辑器原本的行为，历史记录本身不受影响。',
-      'settings.on': '已开启',
-      'settings.off': '已关闭',
-      'settings.limit': '一次最多往回翻几条',
-      'settings.limitHint': '取值 1–200；只数你自己发过的消息，助手、子 Agent 与框架注入的内容不占条数。',
-      'settings.saved': '已保存',
-      'settings.saveFailed': '保存失败：{error}',
-      'settings.invalidNumber': '请输入 1 到 200 之间的整数。',
-      'settings.notWritable': '当前配置不可写：宿主没有提供可编辑的配置层。',
-      'settings.unavailable': '宿主还没有提供这份配置，稍后再打开这一页。',
-    }
-    const historyEn = {
-      'settings.title': 'Prompt history',
-      'settings.intro': 'Press Up in an empty composer to bring back the last message you sent in this session; keep pressing Up to go further back and Down to come forward. Assistant, sub-agent, and framework messages are not kept in this history, and recalled text only fills the draft, never sends it.',
-      'settings.enabled': 'Feature switch',
-      'settings.enabledHint': 'When off, Up/Down go back to the editor; the recorded history is unaffected.',
-      'settings.on': 'On',
-      'settings.off': 'Off',
-      'settings.limit': 'Messages recalled at most',
-      'settings.limitHint': 'From 1 to 200; only messages you sent count — assistant, sub-agent, and framework messages never use up the quota.',
-      'settings.saved': 'Saved',
-      'settings.saveFailed': 'Could not save: {error}',
-      'settings.invalidNumber': 'Enter a whole number from 1 to 200.',
-      'settings.notWritable': 'Configuration is read-only: the host exposes no editable layer.',
-      'settings.unavailable': 'The host does not serve this configuration yet; reopen this page later.',
-    }
-    //#endregion
-
-
-    /**
-     * 编辑器会把段落末尾的空行裁掉，所以「草稿有没有被改过」不能只比全等。
-     * @param a - 一侧文本。
-     * @param b - 另一侧文本。
-     * @returns 忽略尾部空白后是否相同。
-     */
-    const sameDraft = (a, b) => a === b || a.replace(/[\s\u200b]+$/u, '') === b.replace(/[\s\u200b]+$/u, '')
-
-    /**
-     * 光标落在第几行；多行草稿里把 ↑／↓ 留给光标移动。
-     * @param actions - 输入框动作面，用 `captureInsertion` 读当前光标。
-     * @param draft - 当前草稿文本。
-     * @returns 光标是否在首行、是否在末行；读不到光标时按单行处理。
-     */
-    function caretLines(actions, draft) {
-      if (!draft.includes('\n')) return { first: true, last: true }
-      let span
-      try {
-        span = actions.captureInsertion?.()
-      } catch {
-        span = undefined
-      }
-      if (span === undefined || span === null) return { first: true, last: true }
-      return {
-        first: !draft.slice(0, span.start).includes('\n'),
-        last: !draft.slice(span.end).includes('\n'),
-      }
-    }
-
-    function registerHistory(ctx) {
-      ctx.effect(() => ctx.locale.register(HISTORY_NS, { zh: historyZh, en: historyEn }), 'oh-my-dsh: history dictionaries')
-      const fallback = ctx.locale.bind(HISTORY_NS)
-      /**
-       * 不渲染 DOM 的宿主组件：只订阅这个会话的输入状态，并把按键观察挂在插件生命周期上。
-       *
-       * 键盘回调不能随每次输入重新注册，所以用 `live` 影子对象读最新状态；
-       * 召回位置与历史列表放在 `recall` 里，按会话重置。
-       */
-      function HistoryKeys(props) {
-        const { sessionId, useInput, inputActions, configForm } = props
-        const draft = useInput(input => input?.draft ?? '')
-        const phase = useInput(input => input?.phase ?? 'plain')
-        const attached = useInput(input => input?.attachmentIds?.length ?? 0)
-
-        const live = React.useRef({ sessionId, draft, phase, attached })
-        live.current = { sessionId, draft, phase, attached }
-        const actions = React.useRef(inputActions)
-        actions.current = inputActions
-        // 功能开关：按键处理时现读，关掉后 ↑/↓ 完整交还给编辑器。
-        const form = React.useRef(configForm)
-        form.current = configForm
-
-        /**
-         * 每个会话一份状态：历史列表、在途请求、召回下标（0 = 最近一条）、
-         * `stale` 表示列表可能还没读到刚提交的那条消息，`want` 是等待列表期间按下的 ↑ 次数。
-         */
-        const recall = React.useRef({
-          session: null,
-          messages: [],
-          loading: null,
-          index: -1,
-          recalled: '',
-          baseline: '',
-          stale: true,
-          want: 0,
-        })
-
-        const reset = React.useCallback(() => {
-          const state = recall.current
-          state.index = -1
-          state.recalled = ''
-          state.baseline = ''
-          state.want = 0
-        }, [])
-
-        /** 把一段历史文本写进输入框，并记住「这是我们填的」。 */
-        const fill = React.useCallback(text => {
-          recall.current.recalled = text
-          actions.current.setDraft(text)
-        }, [])
-
-        /** 焦点是否还在 composer 的编辑器里；异步回填前用它确认光标没有被挪走。 */
-        const focused = () =>
-          document.activeElement instanceof Element && document.activeElement.closest('[data-composer-input]') !== null
-
-        /**
-         * 读到历史后补上等待期间的 ↑：刚提交消息时列表更新比按键慢一点，
-         * 这里回填最新一条（用户按过几次就退几步）。回填前重新确认输入框仍然空闲，
-         * 不会覆盖用户在这段时间里写的草稿或加的附件。
-         */
-        const flush = React.useCallback(state => {
-          const want = state.want
-          state.want = 0
-          if (want === 0 || state.index >= 0 || state.messages.length === 0) return
-          const now = live.current
-          if (now.phase !== 'plain' || now.attached > 0 || now.draft !== '' || !focused()) return
-          state.baseline = now.draft
-          state.index = Math.min(want - 1, state.messages.length - 1)
-          fill(state.messages[state.messages.length - 1 - state.index])
-        }, [fill])
-
-        const load = React.useCallback(() => {
-          const id = live.current.sessionId
-          const state = recall.current
-          if (id === undefined || state.loading !== null) return
-          const pending = ctx.remote.ohMyDsh.history({ sessionId: id, limit: HISTORY_LIMIT })
-          state.loading = pending
-          pending.then(outcome => {
-            if (state.loading === pending) state.loading = null
-            if (recall.current !== state || live.current.sessionId !== id) return
-            state.stale = false
-            if (outcome.ok === false) {
-              console.warn('[oh-my-dsh] 读取输入历史失败', outcome.error)
-              return
-            }
-            const messages = outcome.value?.messages
-            state.messages = Array.isArray(messages) ? messages.filter(text => typeof text === 'string' && text !== '') : []
-            flush(state)
-          }, error => {
-            if (state.loading === pending) state.loading = null
-            state.stale = false
-            console.warn('[oh-my-dsh] 读取输入历史失败', error)
-          })
-        }, [flush])
-
-        // 换会话：丢掉上一个会话的历史与召回位置，再读一次这个会话的历史。
-        React.useEffect(() => {
-          if (recall.current.session === sessionId) return
-          recall.current.session = sessionId
-          recall.current.messages = []
-          recall.current.loading = null
-          recall.current.stale = true
-          reset()
-          load()
-        }, [sessionId, load, reset])
-
-        // 一条输入被宿主接收后（输入框从冻结回到 plain），历史里就多了一条。
-        // 消息落盘比提交回执慢，此刻读到的列表可能缺这一条，所以只标 stale，
-        // 等下一次 ↑ 时再补读：那次读到的内容才可信。
-        const lastPhase = React.useRef(phase)
-        React.useEffect(() => {
-          const before = lastPhase.current
-          lastPhase.current = phase
-          const settled = before === 'sending' || before === 'submitting' || before === 'adjudicating'
-          if (settled && phase === 'plain') recall.current.stale = true
-        }, [phase])
-
-        React.useEffect(() => {
-          return ctx.shortcuts.observeFixedInput(input => {
-            if (input.type !== 'keydown') return
-            const gesture = input.gesture
-            if (gesture.composing || gesture.defaultPrevented) return
-            if (gesture.control || gesture.alt || gesture.meta || gesture.shift) return
-            const up = gesture.code === 'ArrowUp'
-            if (!up && gesture.code !== 'ArrowDown') return
-            if (input.context.region !== 'editable') return
-            // 只接管 composer 自己的编辑器：会话标题、队列编辑这类别的编辑区保持原生。
-            if (!(input.context.target instanceof Element)) return
-            if (input.context.target.closest('[data-composer-input]') === null) return
-
-            // 功能关掉时把 ↑/↓ 完整交还给编辑器。
-            if (!sectionEnabled(form.current, 'history')) return
-            const now = live.current
-            const state = recall.current
-            if (now.phase !== 'plain' || now.attached > 0) return
-            if (state.session !== now.sessionId) return
-            if (state.index >= state.messages.length) reset()
-
-            // 用户改过被召回的文本：退出召回，接下来的按键按原生处理。
-            if (state.index >= 0 && !sameDraft(now.draft, state.recalled)) reset()
-            const lines = caretLines(actions.current, now.draft)
-
-            if (up) {
-              if (state.index >= 0) {
-                if (!lines.first) return
-                if (state.index + 1 < state.messages.length) {
-                  state.index += 1
-                  fill(state.messages[state.messages.length - 1 - state.index])
-                }
-                input.consume()
-                return
-              }
-              // 草稿里已经有别的内容时，↑ 仍然是移动光标。
-              if (now.draft.trim() !== '') return
-              // 列表可能还没读到刚提交的消息：记下这次按键，读完历史再回填，避免只回填到旧的最近一条。
-              if (state.stale) {
-                state.want += 1
-                load()
-                input.consume()
-                return
-              }
-              if (state.messages.length === 0) {
-                load()
-                return
-              }
-              state.baseline = now.draft
-              state.index = 0
-              fill(state.messages[state.messages.length - 1])
-              input.consume()
-              return
-            }
-
-            if (state.index < 0) return
-            if (!lines.last) return
-            input.consume()
-            if (state.index === 0) {
-              const baseline = state.baseline
-              reset()
-              fill(baseline)
-              return
-            }
-            state.index -= 1
-            fill(state.messages[state.messages.length - 1 - state.index])
-          })
-        }, [fill, load, reset])
-
-        return null
-      }
-
-
-      ctx.slots.inject(DOCK_SLOT, () => ctx.slots.register({
-        name: DOCK_SLOT,
-        id: 'oh-my-dsh.history',
-        order: 40,
-        locale: HISTORY_NS,
-        inject: () => ({ configForm: configFormOf(ctx) }),
-      }, HistoryKeys))
-
-      /** 设置页的取值范围，与宿主 schema 一致。 */
-      const LIMIT_MIN = 1
-      const LIMIT_MAX = 200
-
-      /** 把一份配置快照摊成页面直接使用的形状。 */
-      function readHistoryForm(form) {
-        const snapshot = form?.getSnapshot?.()
-        const section = readSection(form, 'history')
-        const status = snapshot?.status ?? 'missing'
-        const limit = Number(section.limit)
-        return {
-          status,
-          writable: status === 'ready' && snapshot?.writable === true,
-          limit: Number.isInteger(limit) && limit >= LIMIT_MIN && limit <= LIMIT_MAX ? limit : DEFAULT_LIMIT,
-        }
-      }
-
-      /** 设置页：功能开关 + 一次最多往回翻多少条。改一下就写，没有保存按钮。 */
-      function HistorySettings(props) {
-        const tr = typeof props.t === 'function' ? props.t : fallback
-        const getForm = typeof props.getForm === 'function' ? props.getForm : () => undefined
-        const [view, setView] = React.useState(() => readHistoryForm(getForm()))
-        const [draft, setDraft] = React.useState(() => String(view.limit))
-        const [saved, setSaved] = React.useState(false)
-        const [error, setError] = React.useState(null)
-        const [busy, setBusy] = React.useState(false)
-        /** 在途写入数：>0 时不要拿旧快照覆盖用户刚输入的值。 */
-        const pending = React.useRef(0)
-        const timer = React.useRef(undefined)
-        React.useEffect(() => () => clearTimeout(timer.current), [])
-
-        // 配置被别处改动（含另一个窗口）时同步显示值与草稿。
-        React.useEffect(() => {
-          const form = getForm()
-          if (form === undefined || typeof form.subscribe !== 'function') return undefined
-          const sync = () => {
-            const next = readHistoryForm(form)
-            setView(next)
-            if (pending.current === 0) setDraft(String(next.limit))
-          }
-          const off = form.subscribe(sync)
-          sync()
-          return off
-        }, [])
-
-        const write = (patch) => {
-          const form = getForm()
-          if (form === undefined) return
-          pending.current += 1
-          setBusy(true)
-          setError(null)
-          setSaved(false)
-          writeSection(form, 'history', patch)
-            .then((accepted) => {
-              if (accepted === false) throw new Error(tr('settings.notWritable'))
-              setSaved(true)
-              clearTimeout(timer.current)
-              timer.current = setTimeout(() => setSaved(false), 1500)
-            })
-            .catch((failure) => setError(format(tr('settings.saveFailed'), { error: failure?.message ?? String(failure) })))
-            .finally(() => {
-              pending.current -= 1
-              setBusy(false)
-              setView(readHistoryForm(getForm()))
-            })
-        }
-
-        /** 条数输入框：离开焦点或回车时提交，非法值只提示、不写进配置。 */
-        const commitLimit = () => {
-          const value = Number(draft)
-          if (!Number.isInteger(value) || value < LIMIT_MIN || value > LIMIT_MAX) {
-            setError(tr('settings.invalidNumber'))
-            return
-          }
-          setError(null)
-          if (value !== view.limit) write({ limit: value })
-        }
-
-        const disabled = !view.writable || busy
-        // 标题与功能开关由合并页的板块头负责，这里只画这一段的设置内容。
-        return h('section', { className: 'omd-set', 'data-oh-my-dsh-history-settings': true },
-          h('p', { className: 'omd-setIntro' }, tr('settings.intro')),
-          h('div', { className: 'omd-setRow' },
-            h('div', { className: 'omd-setText' },
-              h('div', { className: 'omd-setTitle' }, tr('settings.limit')),
-              h('div', { className: 'omd-setHint' }, tr('settings.limitHint'))),
-            h('input', {
-              className: 'omd-number',
-              type: 'number',
-              min: LIMIT_MIN,
-              max: LIMIT_MAX,
-              step: 1,
-              value: draft,
-              disabled,
-              'aria-label': tr('settings.limit'),
-              onChange: (event) => setDraft(event.target.value),
-              onBlur: commitLimit,
-              onKeyDown: (event) => {
-                if (event.key !== 'Enter') return
-                event.preventDefault()
-                commitLimit()
-              },
-            }),
-          ),
-          view.status === 'unavailable'
-            ? h('p', { className: 'omd-setMsg omd-setNote' }, tr('settings.unavailable'))
-            : view.writable ? null : h('p', { className: 'omd-setMsg omd-setNote' }, tr('settings.notWritable')),
-          error === null ? null : h('p', { className: 'omd-setMsg omd-setError', role: 'alert' }, error),
-          saved && error === null ? h('p', { className: 'omd-setMsg omd-setSaved' }, tr('settings.saved')) : null,
-        )
-      }
-      // 设置页由 registerUi 统一注册；这里只交出本功能的设置内容。
-      return { t: fallback, Settings: HistorySettings }
-    }
-
     //#region 工作区目录：文案与设置板块
     const WORKSPACE_NS = 'oh-my-dsh.workspace'
     const workspaceZh = {
@@ -2915,6 +2482,8 @@ window.__ModuleLoader__.load({
     const CONVERSATION_ROOT = '[data-conversation-session]'
     /** 侧栏行的身份：`session:<id>` 或 `workspace:<id>`。 */
     const ROW_KEY = /^(session|workspace):(.+)$/u
+    /** 宿主侧栏会话行自 0.3.0 起的专属拖动 MIME（不可排序的会话行只写它）。 */
+    const SESSION_DRAG_TYPE = 'application/x-dsh-session'
     /** 正在拖动的行：dock 可能因为切会话重建，载荷不能只活在组件里。 */
     const rowDrag = { current: null }
 
@@ -3252,14 +2821,36 @@ window.__ModuleLoader__.load({
          *
          * 0.3.0 的 `ui-reference` 自己也支持把会话行拖进输入框：它会在可接收的
          * 输入框卡片上盖一个 portal 到 body 的 `[data-drop-zone]` 浮层并插入引用。
-         * 浮层在 DOM 上不属于任何会话，所以只能用指针坐标与自己的卡片矩形判断
-         * 归属；判错就会把别的会话的落点算到自己头上。
+         * 浮层在 DOM 上不属于任何会话，所以先按指针坐标穿透浮层、找最上面一个
+         * 真正可见的元素，再反过来认它属于哪张可编辑的卡片。只看矩形会把被
+         * 弹窗或窄窗口抽屉挡住的卡片也算进来。
+         *
+         * 旧宿主没有 `elementsFromPoint` 时退回只按矩形判断，保持紧凑 profile 可用。
          * @param event 拖动事件（`dragover` / `drop`）。
          * @returns 指针确实落在本会话卡片内时返回那张卡片。
          */
         const ownCardUnderPointer = (event) => {
           if (!(event.target instanceof Element)) return undefined
           if (event.target.closest('[data-drop-zone]') === null) return undefined
+          const x = Number(event.clientX)
+          const y = Number(event.clientY)
+          if (Number.isFinite(x) && Number.isFinite(y) && typeof document.elementsFromPoint === 'function') {
+            try {
+              const stack = document.elementsFromPoint(x, y)
+              if (Array.isArray(stack) && stack.length > 0) {
+                const top = stack.find(candidate => candidate instanceof Element && candidate.closest('[data-drop-zone]') === null)
+                if (top === undefined) return undefined
+                const card = top.closest(COMPOSER_CARD)
+                if (card === null) return undefined
+                const owner = card.closest(CONVERSATION_ROOT)
+                if (owner?.getAttribute('data-conversation-session') !== sessionId) return undefined
+                if (card.querySelector('[data-composer-input][contenteditable="true"]') === null) return undefined
+                return card
+              }
+            } catch {
+              // 非浏览器 DOM 替身没有真正实现 elementsFromPoint，继续用矩形兜底。
+            }
+          }
           if (typeof document.querySelectorAll !== 'function') return undefined
           let owner
           for (const candidate of document.querySelectorAll(CONVERSATION_ROOT)) {
@@ -3272,8 +2863,6 @@ window.__ModuleLoader__.load({
           if (card === null || card === undefined) return undefined
           if (typeof card.getBoundingClientRect !== 'function') return undefined
           const rect = card.getBoundingClientRect()
-          const x = Number(event.clientX)
-          const y = Number(event.clientY)
           if (!(x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom)) return undefined
           return card
         }
@@ -3337,22 +2926,33 @@ window.__ModuleLoader__.load({
         /**
          * 把载荷插进草稿。
          *
-         * 插入点取选区末尾：拖动是「往草稿里补一条引用」，不该替换用户先前选中的
-         * 文字，所以把 span 收成一点再插。
+         * 0.3.0 的 `SessionInput` 提供不会替换文字的 `addReferences`；先把焦点交回
+         * 输入框恢复草稿光标，再用 `canInsertReferences` + `addReferences` 插，
+         * 与宿主自己的会话拖放流程一致。旧宿主仍走 `insertReference(reference,
+         * caret)`：把选区末尾收成一点，不该替换用户先前选中的文字。
          */
         const commit = (payload) => {
+          const input = inputOf(sessionId)
+          const reference = {
+            source: 'reference',
+            ref: payload.ref,
+            label: payload.label,
+            appearance: payload.appearance,
+            clipboardText: payload.clipboardText,
+          }
+          if (input !== undefined && typeof input.canInsertReferences === 'function' && typeof input.addReferences === 'function') {
+            if (!input.canInsertReferences()) {
+              input.notify('error', tr('notice.stale'))
+              return
+            }
+            input.focus()
+            if (!input.addReferences([reference])) input.notify('error', tr('notice.stale'))
+            return
+          }
           const span = inputActions.captureInsertion?.()
           if (span === undefined) return
           const caret = { start: span.end, end: span.end, draftRev: span.draftRev }
-          const input = inputOf(sessionId)
-          if (input !== undefined) {
-            const reference = {
-              source: 'reference',
-              ref: payload.ref,
-              label: payload.label,
-              appearance: payload.appearance,
-              clipboardText: payload.clipboardText,
-            }
+          if (input !== undefined && typeof input.insertReference === 'function') {
             if (input.insertReference(reference, caret)) {
               input.focus()
               return
@@ -3387,17 +2987,20 @@ window.__ModuleLoader__.load({
           /**
            * 从数据传输对象里读出宿主写的行标识。
            *
-           * 宿主在行的 dragstart 里写了 `text/plain`：会话行写会话 id，工作区行写
-           * 工作区 id。`dragover` 期间浏览器还保护着这份数据，只有 `drop` 才读得到，
-           * 所以它只用来在落点上核对这是哪一行，以及在我们没赶上 dragstart 时补上
-           * 这一次拖动。
+           * 0.3.0 的会话行同时写 `application/x-dsh-session`（专属 MIME，不可排序的
+           * 会话行只有它）和 `text/plain`；工作区行仍旧只有 `text/plain` 的 id。
+           * `dragover` 期间浏览器保护数据，只有 `drop` 读得到，所以这里只在落点核对
+           * 这是哪一行，以及没赶上 dragstart 时补上这次拖动。
            */
           const rowKeyOfTransfer = (dataTransfer) => {
             if (dataTransfer === null || dataTransfer === undefined) return null
+            const types = Array.from(dataTransfer.types ?? [])
+            const mime = types.includes(SESSION_DRAG_TYPE) ? SESSION_DRAG_TYPE
+              : types.includes('text/plain') ? 'text/plain' : undefined
+            if (mime === undefined) return null
             let key = ''
             try {
-              if (!Array.from(dataTransfer.types ?? []).includes('text/plain')) return null
-              key = dataTransfer.getData('text/plain')
+              key = dataTransfer.getData(mime)
             } catch {
               return null
             }
@@ -3411,7 +3014,9 @@ window.__ModuleLoader__.load({
            */
           const looksLikeRowDrag = (dataTransfer) => {
             if (dataTransfer === null || dataTransfer === undefined) return false
-            if (!Array.from(dataTransfer.types ?? []).includes('text/plain')) return false
+            const types = Array.from(dataTransfer.types ?? [])
+            if (types.includes(SESSION_DRAG_TYPE)) return true
+            if (!types.includes('text/plain')) return false
             return dataTransfer.effectAllowed === 'move' || dataTransfer.effectAllowed === 'copyMove'
           }
 
@@ -3594,8 +3199,8 @@ window.__ModuleLoader__.load({
       ctx.slots.inject(DOCK_SLOT, () => ctx.slots.register({
         name: DOCK_SLOT,
         id: 'oh-my-dsh.drag-reference',
-        // 这一槽位的内存条目按 order 从小到大自上往下排，所以取一个比候选条与历史条
-        // 都大的值，让提示条贴在输入框卡片上沿。
+        // 这一槽位的内存条目按 order 从小到大自上往下排，所以取一个比候选条大的
+        // 值，让提示条贴在输入框卡片上沿。
         order: 50,
         locale: DRAG_REFERENCE_NS,
         inject: () => ({ configForm: configFormOf(ctx) }),
@@ -4150,13 +3755,12 @@ window.__ModuleLoader__.load({
      * 板块头就是功能开关；功能关掉时正文折叠（开关仍留在头上，随时能再打开）。
      * 正文保持挂载、用 grid 行高做过渡，所以收起再展开不会丢草稿。
      */
-    function OhMyDshSettings({ getForm, peak, candidates, history, workspace, dragReference, t }) {
+    function OhMyDshSettings({ getForm, peak, candidates, workspace, dragReference, t }) {
       const form = typeof getForm === 'function' ? getForm() : undefined
       const snapshot = form?.getSnapshot?.()
       const writable = snapshot?.status === 'ready' && snapshot?.writable === true
       const peakOn = useSectionEnabled(form, 'peakValley')
       const candidatesOn = useSectionEnabled(form, 'candidates')
-      const historyOn = useSectionEnabled(form, 'history')
       const creationOn = useSectionEnabled(form, 'sessionCreation')
       const messagingOn = useSectionEnabled(form, 'sessionMessaging')
       const workspaceOn = useSectionEnabled(form, 'workspaceMove')
@@ -4187,17 +3791,6 @@ window.__ModuleLoader__.load({
           notWritable: candidates.t('settings.notWritable'),
           saveFailed: error => format(candidates.t('settings.saveFailed'), { error }),
           body: h(candidates.Settings, { getForm: () => form, t: candidates.t }),
-        },
-        {
-          key: 'history',
-          on: historyOn,
-          title: history.t('settings.title'),
-          offHint: history.t('settings.enabledHint'),
-          labelOn: history.t('settings.on'),
-          labelOff: history.t('settings.off'),
-          notWritable: history.t('settings.notWritable'),
-          saveFailed: error => format(history.t('settings.saveFailed'), { error }),
-          body: h(history.Settings, { getForm: () => form, t: history.t }),
         },
         {
           key: 'dragReference',
@@ -4318,7 +3911,6 @@ window.__ModuleLoader__.load({
     function registerUi(ctx) {
       const peak = registerPeakValley(ctx)
       const candidates = registerCandidates(ctx)
-      const history = registerHistory(ctx)
       const workspace = registerWorkspace(ctx)
       const dragReference = registerDragReference(ctx)
       // 工作区状态点要等会话状态表与工作区服务就绪；精简 profile 缺服务时只是不显示，
@@ -4341,7 +3933,7 @@ window.__ModuleLoader__.load({
         order: 35,
         label: () => t('title'),
         locale: PAGE_NS,
-        inject: () => ({ getForm: () => configFormOf(ctx), peak, candidates, history, workspace, dragReference, t }),
+        inject: () => ({ getForm: () => configFormOf(ctx), peak, candidates, workspace, dragReference, t }),
       }, OhMyDshSettings))
       ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
         name: 'settings.section.icon',
@@ -4354,15 +3946,15 @@ window.__ModuleLoader__.load({
      * 合并后需要的客户端服务。
      *
      * 与原插件的并集：峰谷动态要 `sessions` 与 `remote.models`（模型目录，
-     * 0.3.0 起由设置控制器的 `models` 命名空间提供），候选与历史要
-     * `shortcuts`（Tab / ↑ 的按键观察）。
+     * 0.3.0 起由设置控制器的 `models` 命名空间提供），候选要 `shortcuts`
+     *（Tab 的按键观察）。
      */
     const SERVICES = ['slots', 'remote', 'shortcuts', 'sessions', 'locale', 'remote.models']
 
     return {
       inject: SERVICES,
       async apply(ctx) {
-        // 两个方法挂在同一个服务上：挂载一次，两边都可用。
+        // 候选与工作区的方法挂在同一个服务上：挂载一次，两边都可用。
         const unmountRemote = await ctx.remote.$mount(TYPERT_REMOTE)
         const ui = ctx.inject(
           ['remote.ohMyDsh', ...SERVICES.filter(name => name !== 'remote')],

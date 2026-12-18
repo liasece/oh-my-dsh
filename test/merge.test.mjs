@@ -1,13 +1,13 @@
 /**
- * 合并层的契约测试：一个包、一次挂载、三个功能各自的入口。
+ * 合并层的契约测试：一个包、一次挂载、各功能各自的入口。
  *
- * 这里不重复各功能的细节（那些在 peak-valley-* 与 history 的用例里），
+ * 这里不重复各功能的细节（那些在各功能自己的用例里），
  * 只守合并本身容易漏掉的东西：
  *   - 模块 id 与 inject 列表覆盖三个功能的需求；
  *   - 各功能各自占的槽位 id、顺序与所属槽位；
- *   - 四个 Remote 方法挂在同一个 `ohMyDsh` 服务上；
+ *   - 三个 Remote 方法挂在同一个 `ohMyDsh` 服务上；
  *   - 每份字典都注册了，设置页才会显示成中文；
- *   - 功能开关真的能挡住行为（输入历史与提示词候选各一条）。
+ *   - 功能开关真的能挡住行为（提示词候选一条）。
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
@@ -140,7 +140,7 @@ async function applyClient(exports, { configForms, remote, shortcuts, conversati
   return { slots, dictionaries, mounted }
 }
 
-test('合并后：一个模块、一次挂载、四个 Remote 方法', async () => {
+test('合并后：一个模块、一次挂载、三个 Remote 方法', async () => {
   const exports = loadClient()
   assert.equal(typeof exports.apply, 'function')
   for (const service of ['slots', 'remote', 'shortcuts', 'sessions', 'locale', 'remote.models']) {
@@ -152,7 +152,7 @@ test('合并后：一个模块、一次挂载、四个 Remote 方法', async () 
   assert.equal(mounted.length, 1, '三个功能共用一次 $mount')
   const spec = mounted[0]
   assert.equal(spec.package, 'oh-my-dsh')
-  const methods = ['ohMyDsh/candidates', 'ohMyDsh/history', 'ohMyDsh/moveWorkspace', 'ohMyDsh/workspaces']
+  const methods = ['ohMyDsh/candidates', 'ohMyDsh/moveWorkspace', 'ohMyDsh/workspaces']
   assert.deepEqual(Object.keys(spec.methods).sort(), methods)
   for (const name of methods) assert.equal(spec.methods[name].service, 'ohMyDsh', `${name} 属于同一个服务`)
   assert.deepEqual(spec.methods['ohMyDsh/workspaces'].parameters, [], '列出工作区不带参数')
@@ -169,10 +169,10 @@ test('合并后：各功能的槽位都在，设置合成一页', async () => {
     .sort((left, right) => left.options.order - right.options.order)
   assert.deepEqual(
     dock.map((entry) => entry.options.id),
-    ['oh-my-dsh.candidates', 'oh-my-dsh.history', 'oh-my-dsh.drag-reference'],
-    '候选在上、历史在下、拖动提示贴着输入框',
+    ['oh-my-dsh.candidates', 'oh-my-dsh.drag-reference'],
+    '候选在上、拖动提示贴着输入框',
   )
-  assert.deepEqual(dock.map((entry) => entry.options.order), [30, 40, 50])
+  assert.deepEqual(dock.map((entry) => entry.options.order), [30, 50])
 
   const right = slots.get('conversation.input.right#oh-my-dsh.peak-valley-toggle')
   assert.ok(right !== undefined, '输入框右侧应有峰谷动态开关')
@@ -189,7 +189,6 @@ test('合并后：各功能的槽位都在，设置合成一页', async () => {
     'oh-my-dsh.page',
     'oh-my-dsh.peak-valley',
     'oh-my-dsh.candidates',
-    'oh-my-dsh.history',
     'oh-my-dsh.drag-reference',
   ]
   for (const ns of namespaces) {
@@ -212,11 +211,6 @@ function fakeForm(value, { writable = true } = {}) {
     },
   }
 }
-
-/** 历史段的配置快照（每个字段都是 volatile 引用）。 */
-const historySection = (enabled) => ({
-  history: { enabled: { get: () => enabled }, limit: { get: () => 100 } },
-})
 
 /** 挂载一个不渲染 DOM 的组件，返回 act/unmount。 */
 async function mount(Component, props) {
@@ -244,97 +238,6 @@ async function mount(Component, props) {
   }
 }
 
-/** 造一条输入框按键事件（与宿主 observeFixedInput 的形状一致）。 */
-function keyEvent(target, code) {
-  const consumed = { value: false }
-  return {
-    consumed,
-    event: {
-      type: 'keydown',
-      gesture: {
-        code,
-        composing: false,
-        defaultPrevented: false,
-        control: false,
-        alt: false,
-        meta: false,
-        shift: false,
-      },
-      context: { region: 'editable', modal: null, target },
-      consume() { consumed.value = true },
-    },
-  }
-}
-
-test('输入历史：草稿为空时按 ↑ 召回最近一条；关掉后不接管', async () => {
-  const exports = loadClient()
-
-  for (const enabled of [true, false]) {
-    const listeners = []
-    const shortcuts = { observeFixedInput: (listener) => { listeners.push(listener); return () => {} } }
-    const form = fakeForm(historySection(enabled))
-    const { slots } = await applyClient(exports, {
-      configForms: { get: () => form },
-      shortcuts,
-      remote: {
-        ohMyDsh: {
-          history: async () => ({ ok: true, value: { messages: ['第一条', '第二条'] } }),
-          candidates: async () => ({ ok: true, value: { suggestions: [], reason: 'disabled' } }),
-        },
-      },
-    })
-
-    const entry = slots.get('conversation.input.dock#oh-my-dsh.history')
-    assert.ok(entry !== undefined, '输入历史应占 dock 槽位')
-
-    /** 输入框状态：草稿空、阶段 plain。 */
-    const input = { draft: '', phase: 'plain', attachmentIds: [] }
-    const drafts = []
-    const inputActions = {
-      setDraft: (text) => drafts.push(text),
-      insertText: () => true,
-      captureInsertion: () => undefined,
-      focus: () => {},
-    }
-
-    const ui = await mount(entry.component, {
-      ...entry.options.inject(),
-      sessionId: 's1',
-      useInput: (selector) => selector(input),
-      inputActions,
-    })
-
-    // 编辑器座位：`[data-composer-input]` 是 composer 自己的编辑区标记。
-    const editor = ui.dom.window.document.createElement('div')
-    editor.setAttribute('data-composer-input', '')
-    editor.tabIndex = 0
-    ui.dom.window.document.body.appendChild(editor)
-    editor.focus()
-
-    await ui.act(async () => {})
-    assert.ok(listeners.length > 0, '应挂上按键观察')
-
-    // 等一次载入历史（挂载时就会读一次）。
-    await ui.act(async () => { await Promise.resolve() })
-
-    const { event, consumed } = keyEvent(editor, 'ArrowUp')
-    await ui.act(async () => {
-      for (const listener of listeners) listener(event)
-      await Promise.resolve()
-    })
-
-    if (enabled) {
-      assert.deepEqual(drafts, ['第二条'], '应把最近一条填进草稿')
-      assert.equal(consumed.value, true, '取走的按键不该再传给编辑器')
-    } else {
-      assert.deepEqual(drafts, [], '关掉后不该碰草稿')
-      assert.equal(consumed.value, false, '关掉后按键保持原生')
-    }
-
-    await ui.unmount()
-  }
-})
-
 test('提示词候选：点候选后把焦点交回输入门面', async () => {
   const focused = []
   const form = fakeForm({ candidates: { enabled: { get: () => true }, maxSuggestions: { get: () => 2 }, historyMessages: { get: () => 12 } } })
@@ -345,7 +248,6 @@ test('提示词候选：点候选后把焦点交回输入门面', async () => {
     remote: {
       ohMyDsh: {
         candidates: async () => ({ ok: true, value: { suggestions: ['候选一'], reason: 'ok' } }),
-        history: async () => ({ ok: true, value: { messages: [] } }),
       },
     },
   })
@@ -391,7 +293,6 @@ test('提示词候选：关掉后不请求，也不渲染', async () => {
             calls += 1
             return { ok: true, value: { suggestions: [], reason: 'disabled' } }
           },
-          history: async () => ({ ok: true, value: { messages: [] } }),
         },
       },
     })

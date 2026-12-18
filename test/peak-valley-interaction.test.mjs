@@ -631,7 +631,7 @@ test('设置页：写入落地前的配置推送不会把刚改的值冲掉', as
 
 /** 各功能共用的可写表单，写入后通知订阅者。 */
 function fakePageForm({ enabled } = {}) {
-  const state = { peakValley: true, candidates: true, history: true, sessionCreation: true, sessionMessaging: true, workspaceStatus: true, ...enabled }
+  const state = { peakValley: true, candidates: true, sessionCreation: true, sessionMessaging: true, workspaceStatus: true, ...enabled }
   const listeners = new Set()
   const writes = []
   const snapshot = () => ({
@@ -651,7 +651,6 @@ function fakePageForm({ enabled } = {}) {
         maxSuggestions: { get: () => 2 },
         historyMessages: { get: () => 12 },
       },
-      history: { enabled: { get: () => state.history }, limit: { get: () => 100 } },
       sessionCreation: { enabled: { get: () => state.sessionCreation } },
       sessionMessaging: { enabled: { get: () => state.sessionMessaging } },
     },
@@ -678,7 +677,7 @@ function fakePageForm({ enabled } = {}) {
 }
 
 test('设置页：关掉一个功能时收起它的板块，再点开关就展开', async () => {
-  const form = fakePageForm({ enabled: { peakValley: true, candidates: false, history: true } })
+  const form = fakePageForm({ enabled: { peakValley: true, candidates: false } })
   const exports = loadClient()
   const registrations = await collect(exports, { configForms: { get: () => form } })
   const { component: Settings, options } = registrations.get('oh-my-dsh')
@@ -715,7 +714,7 @@ test('设置页：工作区目录板块能列出、禁用活动中的工作区�
     { id: 'ws-live', title: '在跑的项目', path: '/tmp/live-project', sessionCount: 1, liveCount: 1 },
   ]
   const moves = []
-  const form = fakePageForm({ enabled: { peakValley: true, candidates: true, history: true, sessionCreation: true, workspaceMove: true } })
+  const form = fakePageForm({ enabled: { peakValley: true, candidates: true, sessionCreation: true, workspaceMove: true } })
   const exports = loadClient()
   const registrations = await collect(exports, {
     configForms: { get: () => form },

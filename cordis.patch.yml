@@ -10,9 +10,6 @@
           historyMessages: 12
           maxOutputTokens: 1600
           timeoutMs: 25000
-        history:
-          enabled: true
-          limit: 100
         sessionCreation:
           enabled: true
         sessionMessaging:

@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { z } from 'zod'
-import { isSentMessage } from '../lib/history/history.js'
 import { Config } from '../lib/session-creation/index.js'
 import { registerCreateSession } from '../lib/session-creation/tool.js'
 import { createEventBus, FakeAgentToolRegistry } from './support/agent-tools.mjs'
@@ -14,7 +13,7 @@ async function harness(t) {
   t.after(() => rm(dir, { recursive: true, force: true }))
   const env = {
     enabled: true, plan: false, mode: 'workspace-write', approval: 'denied', approvals: [],
-    live: new Map(), creations: [], owners: new Map(),
+    live: new Map(), creations: [], owners: new Map(), presetSetCalls: [],
   }
   const bus = createEventBus()
   const workspaces = []
@@ -60,14 +59,23 @@ async function harness(t) {
     },
     sandboxPolicy: { resolve: () => ({ mode: env.mode, workspaceRoot: home.path, additionalWritableRoots: env.extraRoots }) },
     approval: {
-      effectivePolicy: () => 'ask',
+      overrideOf: () => undefined,
+      config: { policy: 'ask' },
       request: async request => {
         env.approvals.push(request)
         env.onApproval?.()
         return env.approval
       },
     },
-    permissionPresets: { current: () => 'auto' },
+    permissionPresets: {
+      current: () => 'auto',
+      set(session, preset) {
+        env.presetSetCalls.push(preset)
+        session.append('permission/preset', { preset })
+        session.append('sandbox/mode', { mode: env.mode })
+        session.append('approval/policy', { policy: 'ask' })
+      },
+    },
     planMode: { get: () => ({ active: env.plan }) },
     // 0.3.0 用 subagent 树根表达运行归属：普通 Agent 返回自己，托管实例返回
     // 树根，没有活跃归属的委派实例抛错。
@@ -172,14 +180,15 @@ test('普通会话收到独立任务，归入相同项目并继承工作目录�
   assert.equal(child.ctx.preset, 'writer')
   assert.equal(child.session.cwd, h.parent.session.cwd)
   assert.deepEqual(child.session.events.map(event => [event.type, event.data]), [
-    ['sandbox/mode', { mode: 'workspace-write' }], ['approval/policy', { policy: 'ask' }],
-    ['permission/preset', { preset: 'auto' }], ['session/title', { title: args.title }],
+    ['permission/preset', { preset: 'auto' }], ['sandbox/mode', { mode: 'workspace-write' }],
+    ['approval/policy', { policy: 'ask' }], ['session/title', { title: args.title }],
   ])
+  assert.deepEqual(h.presetSetCalls, ['auto'], '应走 permissionPresets.set 的公开入口')
   assert.deepEqual(child.inbox, [{
     role: 'user', content: [{ type: 'text', text: args.prompt }],
     source: { kind: 'agent-message', form: 'relay', senderSessionId: h.parent.id },
   }])
-  assert.equal(isSentMessage(child.inbox[0]), false)
+  assert.equal(child.inbox[0].source.kind, 'agent-message')
   assert.equal(h.approvals.length, 0)
   h.step++
   assert.notEqual((await h.call(args)).sessionId, result.sessionId)

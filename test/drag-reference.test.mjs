@@ -72,6 +72,7 @@ function loadClient() {
     get head() { return globalThis.document?.head ?? { appendChild() {} } },
     querySelector: (selector) => globalThis.document?.querySelector(selector) ?? null,
     querySelectorAll: (selector) => globalThis.document?.querySelectorAll(selector) ?? [],
+    elementsFromPoint: (...args) => globalThis.document?.elementsFromPoint?.(...args) ?? [],
     createElement: (tag) => globalThis.document?.createElement(tag) ?? { dataset: {}, remove() {} },
     addEventListener: (...args) => globalThis.document?.addEventListener(...args),
     removeEventListener: (...args) => globalThis.document?.removeEventListener(...args),
@@ -289,7 +290,6 @@ async function setUp({ enabled = true, sessionId = 's1', input = emptyInput, byI
     remote: {
       ohMyDsh: {
         candidates: async () => ({ ok: true, value: { suggestions: [], reason: 'disabled' } }),
-        history: async () => ({ ok: true, value: { messages: [] } }),
       },
       // 能力门：DSH 的 `reference` 源在，芯片才有序列化器。
       ...(capability ? { fileReferences: { list: async () => [] }, sessionReferenceResolver: { candidates: async () => [] } } : {}),
@@ -832,6 +832,86 @@ test('拖动引用：拖动选中文字之类的复制拖动不当成行', async
     const over = await ui.act(async () => { return fire(input, 'dragover', fakeTransfer('s2', 'copy')) })
     assert.equal(over.defaultPrevented, false, '不是行的那次拖动不该被接管')
     assert.equal(ui.container.textContent, '', '也不该出现提示条')
+    await ui.unmount()
+  } finally {
+    dom.restore()
+  }
+})
+
+test('拖动引用：0.3.0 的输入门面走 canInsertReferences → focus → addReferences', async () => {
+  const dom = withDom()
+  try {
+    const calls = []
+    const inserted = []
+    const sessionInput = {
+      canInsertReferences() { calls.push('canInsertReferences'); return true },
+      focus() { calls.push('focus') },
+      addReferences(references) { calls.push('addReferences'); inserted.push(...references); return true },
+      insertReference() { calls.push('legacy insertReference'); return true },
+      notify(level, text) { calls.push('notify') },
+    }
+    const { ui } = await setUp({ sessionInput })
+    const { row, input, fire } = buildDom({ rowKey: 'session:s2', sessionId: 's1' })
+
+    await ui.act(async () => { fire(row, 'dragstart') })
+    await ui.act(async () => { fire(input, 'drop') })
+
+    assert.deepEqual(calls, ['canInsertReferences', 'focus', 'addReferences'])
+    assert.deepEqual(inserted, [{
+      source: 'reference',
+      ref: '@[会话 A](dsh-session:InMyIg)',
+      label: '会话 A',
+      appearance: 'session',
+      clipboardText: '@[会话 A](dsh-session:InMyIg)',
+    }])
+    await ui.unmount()
+  } finally {
+    dom.restore()
+  }
+})
+
+test('拖动引用：只写 application/x-dsh-session 的会话行也认得', async () => {
+  const dom = withDom()
+  try {
+    const sessionInput = fakeSessionInput()
+    const { ui } = await setUp({ sessionInput })
+    const { input, fire } = buildDom({ rowKey: 'session:s2', sessionId: 's1' })
+    const transfer = {
+      types: ['application/x-dsh-session'],
+      effectAllowed: 'copy',
+      dropEffect: 'move',
+      getData: (type) => (type === 'application/x-dsh-session' ? 's2' : ''),
+    }
+
+    await ui.act(async () => { fire(input, 'drop', transfer) })
+
+    assert.equal(sessionInput.inserted.length, 1, '没有 text/plain 也要能从会话 MIME 认出 id')
+    assert.equal(sessionInput.inserted[0].reference.label, '会话 A')
+    await ui.unmount()
+  } finally {
+    dom.restore()
+  }
+})
+
+test('拖动引用：宿主落区下按 elementsFromPoint 的顶层元素认本会话卡片', async () => {
+  const dom = withDom()
+  try {
+    const sessionInput = fakeSessionInput()
+    const { ui } = await setUp({ sessionInput })
+    const { row, card, input, fire } = buildDom({ rowKey: 'session:s2', sessionId: 's1' })
+    input.setAttribute('data-composer-input', '')
+    input.setAttribute('contenteditable', 'true')
+    let hostDrops = 0
+    const zone = hostZone(() => { hostDrops += 1 })
+    dom.dom.window.document.elementsFromPoint = () => [zone, input]
+
+    await ui.act(async () => { fire(row, 'dragstart') })
+    await ui.act(async () => { fire(zone, 'dragover', undefined, { clientX: 50, clientY: 50 }) })
+    assert.match(ui.container.textContent, /松开即可引用会话「会话 A」/)
+    await ui.act(async () => { fire(zone, 'drop', undefined, { clientX: 50, clientY: 50 }) })
+
+    assert.equal(sessionInput.inserted.length, 1)
+    assert.equal(hostDrops, 0, '认出来源后要截住宿主落区')
     await ui.unmount()
   } finally {
     dom.restore()
