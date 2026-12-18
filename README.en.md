@@ -1,10 +1,9 @@
 # OhMyDSH
 
-OhMyDSH brings eight features to DSH.
+OhMyDSH brings seven features to DSH.
 
 - **Peak/valley routing** — swap the session's model seat to a per-window route inside configured hours, and to an off-peak route outside them.
 - **Prompt candidates** — after a turn ends, ask the current model for a few one-click next prompts.
-- **Input history** — with an empty draft, press ↑ to walk back through the messages you already sent, ↓ to walk forward.
 - **Drag to reference** — drag a sidebar session or workspace row onto the composer and it lands as a reference chip.
 - **Session creation** — ask your agent to start a separate conversation with a task. Open it from the sidebar to continue.
 - **Session messages** — let one conversation hand a message to another independent conversation; the receiver answers with the same tool.
@@ -13,11 +12,12 @@ OhMyDSH brings eight features to DSH.
 
 All settings live on one OhMyDSH page, with a switch for each feature.
 
+↑ input recall is now built into DSH itself, so this plugin no longer takes it over and has no switch for it (see [Input history](#input-history)).
+
 | Feature | What it does | Where | Switch |
 | --- | --- | --- | --- |
 | Peak/valley | Swaps the model seat per time window | Chip on the right of the composer; Settings → OhMyDSH → Peak/valley | Chip (per session) + the section's capsule switch |
 | Prompt candidates | Suggests next prompts after a turn | Bar above the composer; Settings → OhMyDSH → Prompt candidates | The section's capsule switch |
-| Input history | ↑ / ↓ recall sent messages; Esc dismisses, Enter sends | Keyboard only; Settings → OhMyDSH → Input history | The section's capsule switch |
 | Drag to reference | Drags a sidebar row onto the composer as a reference | A hint line above the composer; Settings → OhMyDSH → Drag to reference | The section's capsule switch |
 | Workspace status | Shows an aggregate status dot on a workspace row for its sessions and those of its nested child workspaces; clicking opens the session that needs attention most | After the title on sidebar workspace rows; Settings → OhMyDSH → Workspace status | The section's capsule switch |
 | Session creation | Starts a user-visible conversation with an initial task | The `create_session` agent tool and the DSH sidebar | Settings → OhMyDSH → Session creation |
@@ -56,9 +56,6 @@ Each feature has a section in the profile's `cordis.patch.yml`. Fields exposed i
       enabled: true
       maxSuggestions: 2
       historyMessages: 12
-    history:
-      enabled: true
-      limit: 100
     sessionCreation:
       enabled: true
     sessionMessaging:
@@ -75,7 +72,6 @@ Each feature has a section in the profile's `cordis.patch.yml`. Fields exposed i
 | --- | --- |
 | `peakValley` | `enabled`, `timeZone`, `peakWindows[]`, `offPeakRoute`, `sessions`, `lastToggle` |
 | `candidates` | `enabled`, `maxSuggestions` (1–5), `historyMessages` (1–40), `maxOutputTokens`, `timeoutMs`, `provider`, `model`, `debug` |
-| `history` | `enabled`, `limit` (1–200, default 100) |
 | `sessionCreation` | `enabled` (default `true`) |
 | `sessionMessaging` | `enabled` (default `true`) |
 | `dragReference` | `enabled` (default `true`). Dropping a row on the composer inserts a reference; sidebar rows stay draggable for reordering when it is off. |
@@ -100,7 +96,7 @@ The tool takes a required `session` and `message`. `session` accepts a conversat
 
 Only a turn started by the conversation's own user can open a message. If the current turn was started by a message from another conversation, the agent may only reply to that sender. A relay chain stops after 8 hops: past that the tool refuses and asks you to continue in the target conversation, so two conversations cannot burn model quota on each other forever. One turn can send at most 4 messages; the rest wait for a later turn. Plan mode, guest turns and subagent sessions cannot use the tool.
 
-The message lands in the receiver's inbox: an idle conversation starts a turn, a busy one queues it without interrupting its work. The result's `durable` flag says whether persistence acknowledged the delivery; `false` means it was accepted but not yet on disk.
+The message lands in the receiver's inbox: an idle conversation starts a turn, a busy one queues it without interrupting its work. The result is `{ sessionId, title, messageId }`; `messageId` only means the inbox accepted the message, not that it has been processed or persisted yet.
 
 ## Moving a project to another directory
 
@@ -139,19 +135,22 @@ The host offers no client slot on a workspace row, so the plugin appends this no
 
 ## Migrating from the three plugins
 
-Every field maps one-to-one; it just moves under a section key. Replace the `peak-valley-model` row with `oh-my-dsh`, move its `config` under `peakValley:`, move the candidates config under `candidates:` and the history config under `history:`, then drop the three old packages from `dsh.profile.bundles` and the profile's `dependencies`. Restart DSH.
+Every field maps one-to-one; it just moves under a section key. Replace the `peak-valley-model` row with `oh-my-dsh`, move its `config` under `peakValley:`, move the candidates config under `candidates:`, then drop the three old packages from `dsh.profile.bundles` and the profile's `dependencies`. Restart DSH. DSH now handles input history itself; the plugin has no `history` section, and a leftover old `history` config is ignored.
 
 Keep `lastToggle`: it records whether the last manual action was "on" or "off" and decides what a new session inherits.
 
 ## Behavior notes
 
-- **Peak/valley** ships with both windows pointing at the same route as off-peak, so a fresh install switches nothing until you edit the two windows into your second route. It is per session and off by default; `lastToggle` only seeds newly created sessions. Routes are applied by rewriting the session's model seat (`sessionController.selectModel`), never by intercepting requests. A manual model change turns the session off (and records `lastToggle`). Alignment runs on mount, every 15s, at turn end and on switch change — never mid-turn. Subagent sessions are skipped.
+- **Peak/valley** ships with both windows pointing at the same route as off-peak, so a fresh install switches nothing until you edit the two windows into your second route. It is per session and off by default; `lastToggle` only seeds newly created sessions. Routes are applied by rewriting the session's model seat (`agent.model.select`), never by intercepting requests, and changing it here never rewrites the global default model. A manual model change turns the session off (and records `lastToggle`). Alignment runs on mount, every 15s, at turn end and on switch change — never mid-turn. Subagent sessions are skipped.
 - **Candidates** only generate when the session sits on a finished turn, deduped by log length; Tab is consumed inside the composer card only, and nothing is written to the session log.
-- **Session messages** are a plugin-owned channel: DSH's `send_message` is scoped to one subagent tree, every ordinary conversation is its own tree, and no host setting widens it. Delivery therefore uses the host's own session entry point, while authorization, the hop cap and the "not from the user" attribution are the plugin's responsibility.
+- **Session messages** are a plugin-owned channel: DSH's `send_message` is scoped to one subagent tree, every ordinary conversation is its own tree, and no host setting widens it. Delivery therefore uses the host's own session entry point, while authorization and the hop cap are the plugin's responsibility; the sender is attributed through `source` (`agent-message` / `relay` / `senderSessionId`) and the text matches the host tool's two-block format.
 - **Project directory** is an offline operation: it cannot move a project while any of its conversations is open, it never moves the folder on disk, and the sidebar index rebuilds on the next DSH start.
 - **Workspace status** is a client-side feature that fills the gap where DSH has no workspace-row slot. If DSH changes that row's DOM structure, the dot may break until the plugin is updated.
 - **Drag to reference** only inserts inside the composer area: over the conversation body the hint line just says to drop the row into the composer, and over the settings page or the sidebar nothing happens at all. When the Host registers no reference source, or the row's record has left the list, the hint line says so and the drop inserts nothing. Which rows are draggable is DSH's call: session rows need reorder access and must not be blank or archived, so ungrouped and archived lists cannot start a drag. It is a client-side feature that relies on the host's `@` reference source, so a profile without that source leaves it inert. Its reference cap only counts session chips already in the draft; typed `@[…](dsh-session:…)` text is not counted and DSH still refuses more than three.
-- **Input history** only takes over ↑/↓ when the draft is empty (or the caret is on the first/last line of a multi-line draft). It replays the wire text of messages you sent yourself; assistant messages, sub-agent `agent-message`s and framework-injected context never enter the list and do not use up its limit. `@[label](dsh-file:…)` references come back as text, images and attachments are not recalled. Reading the session log makes no model call, so recall costs no model quota; prompt candidates do make one call per finished turn and can be switched off.
+
+### Input history
+
+Input history is provided by DSH's own composer (`recallHistory`): ↑ recalls what you sent in this session when the draft is empty, and DSH's handler runs before plugin observers. The plugin's old key handler could never win, so it has been removed together with its `history` config and setting; any leftover `history` fields are ignored. Prompt candidates remain a read-only observer that makes one model call per finished turn and can be switched off on the OhMyDSH page.
 
 ## Development
 

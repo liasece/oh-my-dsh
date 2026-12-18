@@ -6,7 +6,7 @@
 
 一个插件包，同时跑在两个运行时里：
 
-- **Host 半边**在 Node 中执行，负责路由对齐、候选生成、历史读取、会话创建、会话间消息和工作区目录迁移。浏览器通过 Typert Remote 访问 `ohMyDsh` 的 `candidates`、`history`、`workspaces`、`moveWorkspace` 方法。模型通过宿主工具注册表调用 `create_session`、`message_session` 和 `relocate_workspace`。
+- **Host 半边**在 Node 中执行，负责路由对齐、候选生成、会话创建、会话间消息和工作区目录迁移。浏览器通过 Typert Remote 访问 `ohMyDsh` 的 `candidates`、`workspaces`、`moveWorkspace` 方法。模型通过宿主工具注册表调用 `create_session`、`message_session` 和 `relocate_workspace`。输入框的 ↑ 历史由 DSH 自己提供（`recallHistory`），插件不再提供 `history` remote 方法或配置段。
 - **浏览器半边**：`client.js` 单文件，由 `window.__ModuleLoader__.load` 加载，注册输入框槽位、快捷键观察与唯一一页设置。它不能 `import` 仓库里的 host 文件，只能用加载器给的 `require` 取 `react`、`react-dom`、`zod` 等宿主依赖。拖动引用与工作区状态整个功能都在这一半：Host 只为它们留一个开关，没有 remote 方法。
 
 ## 目录职责
@@ -14,15 +14,13 @@
 | 路径 | 职责 |
 | --- | --- |
 | `index.js` | Host 入口，装配各功能、配置 schema 和设置页 |
-| `lib/peak-valley/index.js` | 峰谷宿主逻辑：配置摊平、15 秒巡检、轮次边界、手动改模型识别、状态落库 |
+| `lib/peak-valley/index.js` | 峰谷宿主逻辑：配置摊平、15 秒巡检、轮次边界（`turnBoundaryOf`）、`agent.model.current` 读选择、`agent.model.select` 写模型位、手动改模型识别、状态落库 |
 | `lib/peak-valley/period.js` | `HH:MM` 解析、时区换算、跨零点与周末判定 |
 | `lib/peak-valley/state.js` | `routeAt` / `periodInfo`：唯一的时段决策点 |
 | `lib/candidates/index.js` | 候选生成、按会话与日志长度去重、中止 |
 | `lib/candidates/candidates.js` | 纯函数：重建请求消息、拼指令、解析输出 |
-| `lib/history/index.js` | 读会话日志，按 `limit` 取用户消息 |
-| `lib/history/history.js` | 纯函数：哪些消息算「用户亲手发的」 |
 | `lib/session-creation/index.js` / `tool.js` | 创建会话的宿主能力装配、工具准入、项目选择和首条消息投递 |
-| `lib/session-messaging/index.js` / `tool.js` | `message_session`：目标会话解析、本轮授权投影、投递与回复通道、中继跳数上限 |
+| `lib/session-messaging/index.js` / `tool.js` | `message_session`：目标会话解析、本轮授权投影、投递与回复通道、中继跳数上限；回执收件箱接受的消息 id |
 | `lib/workspace-move/paths.js` | 会话目录约定：cwd → 项目目录名，必须与 DSH 持久化后端逐字一致 |
 | `lib/workspace-move/jsonl.js` | zstd 多帧日志的帧扫描、只重压头部帧、回读校验 |
 | `lib/workspace-move/core.js` | 迁移规则：校验、计划、写新日志、备份旧目录、改记录失败时回滚 |
@@ -32,7 +30,7 @@
 | `lib/remote.js` / `lib/typert.js` / `lib/service.js` | `ohMyDsh/*` 的 spec、宿主清单与服务注册 |
 | `lib/shipped.js` | 从 DSH 安装目录解析 `@deepseek-ai/*` 与 `zod`，避免 link 安装时缺依赖 |
 | `lib/agent-tools.js` | 0.3.0 的按 Agent 工具准入：普通顶层会话的判定、`AgentToolRegistry` 的挂载与重算时机 |
-| `client.js` | 浏览器半边：峰谷开关、候选条、历史按键、合并设置页、`registerUi` |
+| `client.js` | 浏览器半边：峰谷开关、候选条、拖动引用、工作区状态、合并设置页、`registerUi` |
 | `cordis.patch.yml` | bundle 安装行与默认配置 |
 | `tools/migrate-profile.py` | 把三个旧插件的 profile 配置迁成 `oh-my-dsh` 一段 |
 | `test/*.mjs` | 纯函数、宿主替身、jsdom 真实渲染三档测试 |
@@ -50,27 +48,28 @@
 ## 宿主 API 约定
 
 - 配置只投影 `volatile` 字段给浏览器；静态字段改了要重载插件。不要把整份 `config` 再交给 `Config()` 校验——`apply` 收到的是已解析结果，volatile 字段是 `{ get() }` 引用，二次校验会直接加载失败。
-- 峰谷动态只能走 `sessionController.selectModel`，且只在轮次之间写：`preStep` 已按 `model.current()` 定死这一步的路由，轮次中途改会把别的路由的 `tool_use` 重放过去（thinking 签名不可移植）。换路由时不带 `reasoningEffort`。
-- 用户手动换模型视为收回控制权：只关掉该会话的开关并记 `lastToggle`，不波及其他会话。
-- 子代理会话不对齐；候选与历史都不写会话日志。
-- `create_session` 通过下面的按 Agent 注册表交给 agent。宿主投影记录当前回合的直接用户来源，在实际执行时检查。普通会话工厂 `agents.create` 的 `setup` 在 agent 发布前绑定发起者正在使用的预设版本，写入沙箱、审批、模型和标题。项目归属交给 `workspace.attachSession`，临时工作目录交给 `workingDirectory`。首条任务通过 `followup` 以 `agent-message` 投递，发送者和输入历史都能正确区分这条消息。
+- 峰谷动态只改**这个会话**的模型位：先 `ctx.llm.isModelInCatalog(provider, model)` + `ctx.llm.resolveCallConfig({ provider, model })`，再 `agent.model.select({ provider, model })`。不要用 `sessionController.selectModel`：它还会把全局默认模型保存成当前时段路由（并可能清掉全局显式 effort），连未开启峰谷动态的会话和以后新建的会话都会被改写。写前等校验结束后用 `agent.model.current()` 再确认一次没有被用户改掉，再写。只在轮次之间写：`preStep` 已按 `model.current()` 定死这一步的路由，轮次中途改会把别的路由的 `tool_use` 重放过去（thinking 签名不可移植）；轮次是否开着用 `ctx.agents.turnBoundaryOf(session).openTurnStartSeq` 判断（热重载时也不丢），旧事件的 `runningTurns` 只作兼容回退。读选择用 `agent.model.current()`（pending → lastUsed → AgentOptions），不要再用已弃用的 `session.snapshotEvents()`。换路由时不带 `reasoningEffort`。
+- 用户手动换模型视为收回控制权：只关掉该会话的开关并记 `lastToggle`，不波及其他会话。只改 `reasoningEffort` 也算手动接管；比较时同路由但 effort 不同不能当成插件自己写的。
+- 子代理会话不对齐；提示词候选不写会话日志。输入框的 ↑ 历史已由 DSH 自身提供（`recallHistory`，处理优先级在 `shortcuts.observeFixedInput` 之前），插件不再接管按键，也没有 `history` 段；旧配置字段被忽略。
+- `create_session` 通过下面的按 Agent 注册表交给 agent。宿主投影记录当前回合的直接用户来源，在实际执行时检查。普通会话工厂 `agents.create` 的 `setup` 在 agent 发布前绑定发起者正在使用的预设版本，写入沙箱、审批、模型和标题。审批值用公开的 `approval.overrideOf(session) ?? approval.config.policy` 读取（`effectivePolicy` 在 0.3.0 是 TS 私有）；非 `custom` 的权限预设用公开的 `permissionPresets.set(child.session, preset)` 复制，它会同时写 preset 身份与两个旋钮并走 auto admission，自己 append `permission/preset` 会绕过准入。`custom` 或没有该服务时才用 `setSandboxMode` / `setApprovalPolicy`。项目归属交给 `workspace.attachSession`，临时工作目录交给 `workingDirectory`。首条任务通过 `followup` 以 `agent-message` 投递，来源字段能正确区分这条消息。
 - 0.3.0 的工具准入必须走 `AgentToolRegistry`（`@deepseek-ai/dsh-tools/pipeline`）：`ctx.tools.register(tool)` 只接受一个参数，旧的 `{ when }` 会被忽略，工具会出现在所有 Agent 的工具表里。`lib/agent-tools.js` 把这件事收在一处：先注册再 `ctx.tools.include(registry)`，在 `agent/created`、计划模式落盘的 `plan/mode` 事件、设置文档更新的 `settings/document-updated` 事件上重算，插件加载时对 `ctx.agents.list()` 补一次，`agent/disposed` 时清空。重算时机漏一个，开关或计划模式就会停在旧状态。
 - 三个 agent 工具共用同一道「普通顶层会话」闸门：不是 `origin === 'subagent'` 的会话、不被 subagent 树托管、计划模式未生效。闸门本身也认等待落盘的 pending 选中，但 pending 没有独立事件，实际隐藏发生在它落盘为 `plan/mode` 之后（见「待确认」）。`ctx.agents.isOwnedBy` 在 0.3.0 已删除（`v0.2.1-rc.3/subagent-runtime-ownership`），运行归属改由 subagent Activation 表达；等价判定是 `ctx.subagents.rootOf(agent) !== agent`，抛 `UNAUTHORIZED` 时按托管处理，所以不会把异常漏给调用方。`create_session` 不再单独看父会话是否拥有运行实例，这道闸门已经覆盖。
 - 会话 ID 由宿主插件生成。工具结果区分建好会话和首条任务投递成功，同一步重放同一调用可取得原结果。
-- **会话消息是插件自己的通道**：`send_message` 只在同一棵 subagent 树里寻址，普通会话各是一棵树，宿主没有配置能放宽。`message_session` 用 `sessionController.resolveAgent` 取会话的实时 Agent（冷会话会被恢复），再用 `createUserMessage({ source: { kind: 'agent-message', form: 'relay', senderSessionId } })` + `followup` 投递，最后 `ctx.sessions.flush` 区分「已接受」和「已落盘」。目标按精确 ID 或标题解析，只认普通会话；子代理会话提示改用 `send_message`，归档会话拒绝。
-- 会话消息的授权用另一个投影（`ohMyDshSessionMessaging`）记录本回合的触发来源：用户本人发起的回合标 `owner`，可发给任意普通会话；由别的会话的消息触发时记下 `replyTo`，只允许回给那个发送方。中继深度按会话记在插件内存里，最多 8 跳，到顶后要求用户接手；深度只在「本回合由 relay 触发」时读取，所以用户发起的新回合不会误用旧值，重启后从 1 重新数。跳数只约束链长，不约束扇出，所以另有「每回合最多 4 条」的上限（按 `turnBoundaryOf().lastTurn` 计数）。
+- **会话消息是插件自己的通道**：`send_message` 只在同一棵 subagent 树里寻址，普通会话各是一棵树，宿主没有配置能放宽。`message_session` 用 `sessionController.resolveAgent` 取会话的实时 Agent（冷会话会被恢复），正文对齐宿主 `session_send_message`：两段 text block，第一段 `Session <senderId> sent a message: `，第二段是原文，`source` 保持 `{ kind: 'agent-message', form: 'relay', senderSessionId }`，再 `followup`。工具不再等 `ctx.sessions.flush`，结果回传 `{ sessionId, title, messageId }`：`messageId` 只是收件箱接受的 id，不承诺已处理或落盘。`resolveAgent` 与取消信号赛跑，回来后还要再查取消、子代理与归档（恢复期间目标可能已归档）。目标按精确 ID 或标题解析，只认普通会话；子代理会话提示改用 `send_message`，归档会话拒绝。
+- 会话消息的授权用另一个投影（`ohMyDshSessionMessaging`）记录本回合的触发来源：用户本人发起的回合标 `owner`，可发给任意普通会话；由别的会话的消息触发时记下 `replyTo`，只允许回给那个发送方。中继深度按会话记在插件内存里，最多 8 跳，到顶后要求用户接手；深度只在「本回合由 relay 触发」时读取，所以用户发起的新回合不会误用旧值，重启后从 1 重新数。跳数只约束链长，不约束扇出，所以另有「每回合最多 4 条」的上限（按 `turnBoundaryOf().lastTurn` 计数）。保留 `followup` 而不是改 `steer`：`steer` 会在收件方回合中段注入，破坏「忙时排队不打断」的承诺，也会让本轮触发来源的授权判断把 relay 当成用户授权。
 - **工作区迁移改的是 DSH 的记录，不是磁盘上的项目文件夹**。三处事实要同时改：日志所在的项目目录（由 cwd 推导）、每条日志头部记录的 `cwd`、工作区记录的 `path`。目录名算法抄自 `@deepseek-ai/dsh-session-persistence-jsonl` 的 `projectKey`，测试拿真实目录名对照——DSH 换算法时那条用例会先红。
 - 日志是「一串独立 zstd 帧」：头部一行一帧，此后每批事件追加一帧。迁移只重压第一帧，其余字节原样搬运，因此历史内容不可能被重写，校验范围也只有第一帧。反过来，重压整份日志再合并成少帧虽然在格式上合法，却让代价与日志大小成正比，没有必要。
 - **有活动会话的工作区拒绝迁移**：宿主的写句柄、`workspaceRegistry` 的「会话 → cwd」索引都还指着旧路径，搬走只会让它们在重启后无处可写。同理，迁移只是「把记录改到新目录」，磁盘上的项目文件夹由用户自己搬。
+- 迁移只改日志头的 `cwd` 与工作区记录，不改事件帧。`workingDirectory` 的选择投影从 `header.cwd` 初始化，但会话内记录过 `workspace-root/change`（worktree、`cd` 等）时会以事件为准，`workingDirectory-context` 只在旧目录实际不存在时才回退到 `header.cwd`。所以「只改登记、旧文件夹还在」时，原来改过执行目录的会话可能仍以旧路径为有效工作目录。迁移是否要强改这种有效 cwd、或界面是否要在迁移前提示，见「待确认」。不要为此改事件帧破坏逐字节保留。
 - 写工作区记录走宿主已打开的 `workspace` 域表（`ctx.storageDomain.get('workspace').table('workspaces')`），借它的原子落盘与 `domain/changed` 事件；不要自己改 `~/.dsh/storages/workspace.json`，运行中的宿主会用内存状态把它覆盖回去。
-- `workspaceRegistry` 的内存索引（`sessionPaths`、`headers`、`missingSessionPaths`、实体的 `record`）不是公开 API。迁移后按能力检查逐个对齐，对齐不了就把 `reindexed: false` 交给界面提示重启——数据已经落好，重启只是重建索引。否则用户在下一次改名或归档时，`mutate()` 会按旧索引把会话从工作区里剔掉。0.3.0 的 `headers` 是 `getSessionHeaders()` 的来源，迁移时要把条目里的 `cwd` 换成新目录，不能删条目。
-- **拖动引用只借用宿主的行与芯片，不自建一套引用**。侧栏的行带 `data-row-key`（`session:<id>` / `workspace:<id>`）而且本来就可拖（排序），所以在文档层旁听 `dragstart` 就能知道拖的是谁；落点只认 `[data-composer-card]` 与 `[data-composer-seat]`，因为拖动期间宿主已经在文档层接住了所有落点，不自己划范围就会把整页都当成落点。拖动的 `effectAllowed` 是宿主设的：工作区行是 `move`，会话行在可排序时是 `copyMove`（0.3.0 起）、不可排序时是 `copy`；只认前两种，别去争 `copy`（拖动选中的文字也是 `copy`）。
-- **0.3.0 的宿主自己也会接会话拖动**：`ui-reference` 在可接收的输入框卡片上盖一层 portal 到 `document.body` 的 `[data-drop-zone]` 浮层，松手时自己插一条会话引用。浮层在 DOM 上不属于任何会话，所以「这一格是谁的」只能靠指针坐标与自己的 `[data-composer-card]` 矩形判断；判不出来就放行给宿主。插件开启时由插件在捕获阶段截住自己那格，否则宿主的插入会绕过本插件的开关、条数上限与提示（第 4 条会话引用会让宿主在 `agent/pre-step` 以 `SESSION_REFERENCE_TOO_MANY` 终止整个回合）；插件关闭时这个监听根本不挂，宿主的原生拖放照常工作，这是宿主功能，不受本插件开关控制。
-- 拖动事件一律在**捕获阶段**听。React 把合成事件挂在根容器上，行为组件里只要有一处 `stopPropagation`，冒泡到 `document` 的 `dragover`、`drop` 就没了；捕获阶段在目标之前跑，谁都拦不住。同一原因还带来第二道保险：宿主的排序逻辑靠 `dragend` 提交最后一个标记，我们也在 `dragend` 里按「最后一次 `dragover` 落在卡片上」补一次插入，并用 `dropEffect` 区分松手和按 Esc 取消。第三道保险在 `drop` 里读 `dataTransfer.getData('text/plain')`：宿主给会话行写裸会话 id、给工作区行写裸工作区 id，所以就算没赶上 `dragstart` 也能在落点上认出这一行。
+- `workspaceRegistry` 的内存索引（`sessionPaths`、`headers`、`missingSessionPaths`、`invalidSessionPaths`、实体的 `record`）不是公开 API。迁移后的 `reindex` 先完整预检这四个字段的形状与补齐 `headers` 所需的来源（缺条目的从 `plan.sessions[].header` 补），预检不过就一个字段都不动、直接返回 `reindexed: false`；随后写 `sessionPaths` / `headers` / `invalid` / `missing` 与 `entity.record`，最后回读 `entity.path`、成员列表与 `getSessionHeaders()`，任何一步不满足都按「需要重启」返回 false。0.3.0 的 `headers` 是 `getSessionHeaders()` 的来源，把条目里的 `cwd` 换成新目录，不能删条目；只改 `entity.record` 而索引没对齐时，下一次改名或归档的 `mutate()` 会按旧索引把会话从工作区里剔掉。数据本身已经落好，重启只是重建索引。
+- **拖动引用只借用宿主的行与芯片，不自建一套引用**。侧栏的行带 `data-row-key`（`session:<id>` / `workspace:<id>`）而且本来就可拖（排序），所以在文档层旁听 `dragstart` 就能知道拖的是谁；落点只认 `[data-composer-card]` 与 `[data-composer-seat]`，因为拖动期间宿主已经在文档层接住了所有落点，不自己划范围就会把整页都当成落点。拖动的 `effectAllowed` 是宿主设的：工作区行是 `move`，会话行在可排序时是 `copyMove`、不可排序时是 `copy`。0.3.0 起会话行还写专属 MIME `application/x-dsh-session`（不可排序的会话行只有它，不再有 `text/plain`），识别时优先读它、再退到 `text/plain`；普通纯文本拖动仍只认前两种 `effectAllowed`，避免把选中文字当成行。
+- **0.3.0 的宿主自己也会接会话拖动**：`ui-reference` 在可接收的输入框卡片上盖一层 portal 到 `document.body` 的 `[data-drop-zone]` 浮层，松手时自己插一条会话引用。浮层在 DOM 上不属于任何会话，所以「这一格是谁的」用 `document.elementsFromPoint(x, y)` 取最上层非 `[data-drop-zone]` 元素，回溯 `[data-composer-card]`、本会话的 `[data-conversation-session]` 与 `[data-composer-input][contenteditable="true"]`；判不出来就放行给宿主。旧宿主没有 `elementsFromPoint` 时退回原来的矩形判断。插件开启时由插件在捕获阶段截住自己那格，否则宿主的插入会绕过本插件的开关、条数上限与提示（第 4 条会话引用会让宿主在 `agent/pre-step` 以 `SESSION_REFERENCE_TOO_MANY` 终止整个回合）；插件关闭时这个监听根本不挂，宿主的原生拖放照常工作，这是宿主功能，不受本插件开关控制。
+- 拖动事件一律在**捕获阶段**听。React 把合成事件挂在根容器上，行为组件里只要有一处 `stopPropagation`，冒泡到 `document` 的 `dragover`、`drop` 就没了；捕获阶段在目标之前跑，谁都拦不住。同一原因还带来第二道保险：宿主的排序逻辑靠 `dragend` 提交最后一个标记，我们也在 `dragend` 里按「最后一次 `dragover` 落在卡片上」补一次插入，并用 `dropEffect` 区分松手和按 Esc 取消。第三道保险在 `drop` 里读 `dataTransfer`：会话行优先读 `application/x-dsh-session`，再读 `text/plain`，宿主给会话行写裸会话 id、给工作区行写裸工作区 id，所以就算没赶上 `dragstart` 也能在落点上认出这一行。
 - 会话引用用宿主的 `dsh-session:` 语法（`@[标签](dsh-session:base64url(JSON.stringify(id)))`，标签里的反斜杠与 `]` 要转义），宿主在 `agent/pre-step` 里解析并校验规范编码。客户端本地编码是为了让落点同步完成：`dragstart` 里算完载荷，落点时不再查异步数据。这条路径因此与宿主的线格式耦合，`test/drag-reference.test.mjs` 用固定向量守住，DSH 改编码时那条用例会先红。
 - 工作区在宿主里没有可解析的引用语法，所以芯片的模型侧文本是「目录引用 + 名字与 ID 注记」：`@/abs/path/ (workspace: 名字, workspaceId: id)`。带空格的目录写成 `@"…/"`，引号在这里必须闭合：`formatFileMention` 给目录留的开引号是「还在输入」的状态，不是一条能用的引用。
 - 芯片的模型侧文本由宿主的 `reference` 源序列化，源缺席时插进去的芯片会让整条消息发不出去。所以这个功能的能力门是 `ctx.remote.fileReferences.list` 与 `ctx.remote.sessionReferenceResolver.candidates` 同时存在；缺一个就整体不提供落点，跟 `@` 菜单一起失效，不做降级芯片。
-- 插入只能走 `conversation.input.for(ctx.sessions.scope(id)).insertReference(ref, span)`：dock 的 `inputActions` 只有纯文本，`insertReference` 才是芯片。span 拿 `captureInsertion()` 的 `draftRev` 并收成选区末尾的一点（拖动是补一条引用，不该替换用户选中的文字）；`insertReference` 返回 `false` 说明草稿已经变了，直接报错而不是静默吞掉。
+- 插入走 `conversation.input.for(ctx.sessions.scope(id))` 的 `SessionInput`：0.3.0 起优先 `canInsertReferences()` → `focus()` → `addReferences([ref])`（与宿主自己的会话拖放一致，先 focus 恢复草稿光标；它会保留选中的文字并拒绝提交中的草稿）；`canInsertReferences()` 为 false 或 `addReferences` 返回 false 时 `notify('error', …)`。旧宿主没有这对方法时回退 `insertReference(ref, caret)`：caret 拿 `captureInsertion()` 的 `draftRev`、收成选区末尾的一点；再没有门面才用 `inputActions.insertText` 放纯文本，那条只给精简 profile 兜底，不是芯片。
 - 一条消息最多 3 个会话引用，这是宿主 `maxReferences` 的默认值（也是上限），超了会让 `agent/pre-step` 在用户消息之后终止整个回合，所以在插入前就挡住。客户端只数得清草稿里已有的会话芯片，用户手打的 mention 数不到，这是有意的启发式。
 - 不支持「替换掉 DSH 自带的 `ui-workspace`」这条路：加载器 patch 的 `name` 是校验而不是覆盖，改自带 UI 要 `disabled: true` 再插入本地副本，代价远大于收益；侧栏工作区菜单也没有扩展点，所以这个操作放在插件自己的设置页。
 - **工作区状态是浏览器侧对宿主工作区行的补充显示**：宿主没有给工作区行留客户端槽位（`sidebar.workspaces.session.row.action`、`sidebar.session.row.*` 只属于会话行），所以插件观察 `[data-row-key="workspace:<id>"]` 的宿主行，在 hover 操作区（最后一个子节点）之前插入自己的节点，用独立 React root 渲染宿主的 `StateDot` 与 `Tooltip`（`@deepseek-ai/dsh-client-ui-primitives`，缺包时退化成本地点）。数据只读宿主客户端快照：`workspaces.list` 的 `items`/`archivedSessionIds`、`sessions.list`（运行中的子代理要读 `projectionsBySession[id].values.subagentCatalog` 才数得到）、`uiSession.sessionStatus`（Map）；点击打开会话走 `uiWorkspace.openSession`。这些服务放在独立的 `ctx.inject([...])` 子上下文里：精简 profile 缺任一个时只是不显示状态点，不拖垮其它功能；子上下文随插件卸载释放，观察者、订阅、React root 与补的节点都由 `installWorkspaceStatusButtons` 的清理函数回收。
@@ -99,7 +98,7 @@ npm test      # node --test --test-force-exit test/*.test.mjs
 npm run check # node --check 检查宿主和浏览器入口
 ```
 
-纯函数用例覆盖时段、状态、候选和历史；`shipped` 验证从安装目录锚点解析包根与 `exports` 子路径（`@deepseek-ai/dsh-tools/pipeline` 就靠这条路）。`peak-valley-host`、`agent-tools`、`session-creation`、`session-messaging`、`workspace-move` 验证宿主行为：按 Agent 的工具准入与生命周期清理，任务归属、首条消息、权限、取消和重试，以及消息的目标解析、回复通道、跳数上限与持久化不确认；迁移部分覆盖项目目录编码与真实目录名对照、只改头部帧、断尾拒绝、拒绝场景、成功迁移、目标已有同 id 会话、写记录失败回滚、宿主端口的索引对齐与活动会话拒绝。`peak-valley-client`、`peak-valley-interaction`、`drag-reference`、`workspace-status`、`merge` 在 jsdom 中验证界面，包括工作区板块的列表、禁选与确认迁移，以及按宿主的拖放流程派发事件后落成的引用文本、自引用与条数上限的拒绝、关掉开关后不理会拖动；`workspace-status` 另外验证按路径向祖先聚合、优先级与点击目标、点击不冒泡、归档/空白/子代理口径、语言与配置立即刷新、宿主重建行后的重挂以及卸载清理。仓库没有 lint、类型检查或 CI 配置。
+纯函数用例覆盖时段、状态、候选；`shipped` 验证从安装目录锚点解析包根与 `exports` 子路径（`@deepseek-ai/dsh-tools/pipeline` 就靠这条路）。`peak-valley-host`、`agent-tools`、`session-creation`、`session-messaging`、`workspace-move` 验证宿主行为：按 Agent 的工具准入与生命周期清理，任务归属、首条消息、权限、取消和重试，峰谷直走 `agent.model.select` / `agent.model.current` / `turnBoundaryOf` 与新 effort 判定；消息的目标解析、回复通道、跳数上限、等待恢复期间取消或归档以及 `messageId` 回执；迁移部分覆盖项目目录编码与真实目录名对照、只改头部帧、断尾拒绝、拒绝场景、成功迁移、目标已有同 id 会话、写记录失败回滚、宿主端口的索引对齐（含 header 补齐、形状预检不留下半套状态）与活动会话拒绝。`peak-valley-client`、`peak-valley-interaction`、`drag-reference`、`workspace-status`、`merge` 在 jsdom 中验证界面，包括工作区板块的列表、禁选与确认迁移，以及按宿主的拖放流程派发事件后落成的引用文本、自引用与条数上限的拒绝、关掉开关后不理会拖动、`canInsertReferences` / `addReferences` 的新入口、会话 MIME 与 `elementsFromPoint` 的命中判断；`workspace-status` 另外验证按路径向祖先聚合、优先级与点击目标、点击不冒泡、归档/空白/子代理口径、语言与配置立即刷新、宿主重建行后的重挂以及卸载清理。仓库没有 lint、类型检查或 CI 配置。
 
 ## 常见改错方式
 
@@ -123,6 +122,7 @@ npm run check # node --check 检查宿主和浏览器入口
 
 ## 开发历史
 
+- 2026-12-18：按 DSH 0.3.0-rc.3 复核接口与实现。输入历史改为 DSH 内置（官方处理器先运行并 `preventDefault`），删除 `lib/history/`、`history` 配置 / 设置 / remote 方法 / `ohMyDsh/history`，旧配置字段被忽略；峰谷动态改用 `agent.model.current()` / `agent.model.select()`（避免 `sessionController.selectModel` 改全局默认模型）、`turnBoundaryOf` 判轮次、effort-only 手动接管；消息工具改用官方两段正文、`messageId` 回执并去掉 `sessions.flush`，`resolveAgent` 与取消赛跑且回来重查归档；会话创建用公开的 `overrideOf` / `config.policy` 和 `permissionPresets.set`；拖动引用优先 `canInsertReferences` → `focus` → `addReferences`，并支持 `application/x-dsh-session` 与 `elementsFromPoint`；工作区迁移的 reindex 改为完整预检（含从计划 header 补齐）后再写并回读验证。
 - 2026-11-12：单提交 `93ef922` 把三个插件合并成一个包。Host 三个服务合成 `ohMyDsh` 一个；浏览器侧一次 `$mount`；槽位统一 `oh-my-dsh.*`；配置分三段并各加 `enabled`；新增 `history.limit`（来源：提交与 CHANGELOG）。
 - 2026-11-12：三个设置页合成一页、开关统一成胶囊控件、输入历史只收 `user` 来源；这部分改动 2026-11-14 20:06 提交（`97cd3dd`、`90c1d78`；来源：提交记录，对应[产品文档](product.md#产品发展历史)的三条反馈）。
 - 2026-11-26：新增会话间消息。用户问「一个会话能不能给不是自己创建的会话发消息」，确认 DSH 的 `send_message` 只认同一个 subagent 树、普通会话之间没有可放宽的设置后，在插件里补了一条通道：`message_session`，授权投影区分「用户发起的回合」与「relay 触发的回合」，中继 8 跳、单回合 4 条封顶。
@@ -135,9 +135,10 @@ npm run check # node --check 检查宿主和浏览器入口
 
 ## 待确认
 
-- `client.js` 已超过 4000 行（2026-12-17），是否按功能拆文件？当前受「浏览器半边单文件加载」限制，拆分需要加载器支持。
+- `client.js` 已接近 4000 行（2026-12-18 复核时约 3977 行），是否按功能拆文件？DSH 加载器支持包内 `client.<name>.js` chunk（`require.async`，每个 chunk 随 npm `files` 带上）与 tsdown preset，但入口 `exports["./client"]` 仍是一个文件；目前是选择保持单文件，不是被加载器限制。
 - 宿主的侧栏工作区行没有可供插件挂载的客户端槽位，工作区状态目前依赖宿主 DOM 的 `data-row-key="workspace:<id>"` 与「最后一个子节点是操作区」这个结构。是否向宿主申请一个工作区行 trailing 的正式槽位，替代 DOM 补充与 `MutationObserver`？
 - `workspaceRegistry` 的内存索引字段不是公开 API：DSH 改结构时迁移后的即时对齐会静默退回「需要重启」。是否值得在宿主侧提一个正式的 reindex 接口？
+- 迁移只改日志头中的 cwd，不改事件帧；`workingDirectory` 的选择投影在会话有 `workspace-root/change`（worktree、`cd`）时会以事件为准，旧目录仍然存在时可能继续指向旧路径。这是否需要迁移前提示或单独处理，待确认。
 - 计划模式的 pending 选中（用户在回合中途打开计划模式、还没落到 `plan/mode`）没有对外事件；当前只在该状态落盘后的 `plan/mode` 事件上重算，所以那一小段时间里工具仍可能对下一步可见。旧 `{ when }` 每一步现算时是立刻隐藏的，是否需要额外的公开事件要问宿主。
 - `ctx.sessionTitle.config` 在 0.3.0 是运行时存在的字段，但类型里标成 `private`；插件用它读回退标题的长度上限。若宿主把它真正私有化，这里会先坏。
 - 是否引入 lint、类型检查与 CI；目前门禁只有测试与 `node --check`。

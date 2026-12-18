@@ -1,6 +1,8 @@
 # OhMyDSH
 
-OhMyDSH 提供峰谷模型路由、提示词候选、输入历史、拖动引用、会话创建、会话互发消息、工作区目录迁移和工作区状态。你可以在 DSH 里直接让 agent 开一个新会话，把任务交过去，再从侧栏接着聊；也可以让两个独立会话互相带话；还可以把某个项目改到新目录，让它名下的会话跟着搬过去；侧栏的工作区行会显示它和子工作区里会话的聚合状态，点一下就能打开最需要关注的会话。想把一个会话或一个工作区指给模型看，把侧栏的那一行拖进输入框就行。
+OhMyDSH 提供峰谷模型路由、提示词候选、拖动引用、会话创建、会话互发消息、工作区目录迁移和工作区状态。你可以在 DSH 里直接让 agent 开一个新会话，把任务交过去，再从侧栏接着聊；也可以让两个独立会话互相带话；还可以把某个项目改到新目录，让它名下的会话跟着搬过去；侧栏的工作区行会显示它和子工作区里会话的聚合状态，点一下就能打开最需要关注的会话。想把一个会话或一个工作区指给模型看，把侧栏的那一行拖进输入框就行。
+
+输入框的 ↑ 输入历史已由 DSH 自带，不再由本插件接管，也没有单独开关（见[输入历史](#输入历史)）。
 
 所有功能共用一个插件包和一页 **OhMyDSH** 设置，各有独立开关。
 
@@ -8,7 +10,6 @@ OhMyDSH 提供峰谷模型路由、提示词候选、输入历史、拖动引用
 | --- | --- | --- | --- |
 | 峰谷动态 | 在配置的时段里把会话的**模型位**换成时段路由，时段外用另一条 | 输入框右侧的开关；设置 → OhMyDSH → 峰谷动态 | 输入框开关（按会话）+ 板块头的胶囊开关 |
 | 提示词候选 | 回合结束后用当前模型生成几条候选，点一下填进输入框 | 输入框上方候选条；设置 → OhMyDSH → 提示词候选 | 板块头的胶囊开关 |
-| 输入历史 | 草稿为空时按 ↑ 逐条往回翻自己发过的消息，↓ 往前翻；Esc 收起，Enter 发送 | 无可见界面（纯键盘）；设置 → OhMyDSH → 输入历史 | 板块头的胶囊开关 |
 | 拖动引用 | 把侧栏里的会话行或工作区行拖进输入框，落成一条引用 | 输入框上方的一行提示；设置 → OhMyDSH → 拖动引用 | 板块头的胶囊开关 |
 | 工作区状态 | 在工作区行显示它和嵌套子工作区中会话的聚合状态点，点击打开最需要关注的会话 | 侧栏工作区行的标题后；设置 → OhMyDSH → 工作区状态 | 板块头的胶囊开关 |
 | 会话创建 | agent 按要求新开一个会话，并把首条任务交给它 | 对话中的 `create_session` 工具，结果出现在 DSH 侧栏 | 设置 → OhMyDSH → 会话创建 |
@@ -51,9 +52,6 @@ OhMyDSH 提供峰谷模型路由、提示词候选、输入历史、拖动引用
       enabled: true
       maxSuggestions: 2
       historyMessages: 12
-    history:
-      enabled: true
-      limit: 100
     sessionCreation:
       enabled: true
     sessionMessaging:
@@ -89,13 +87,6 @@ OhMyDSH 提供峰谷模型路由、提示词候选、输入历史、拖动引用
 | `provider` / `model` | 空 | 可选的路线覆盖；两者都填才生效，否则沿用会话当前模型。静态字段。 |
 | `debug` | `false` | 把原始输出打到 Host 终端。静态字段。 |
 
-### `history`
-
-| 字段 | 默认 | 说明 |
-| --- | --- | --- |
-| `enabled` | `true` | 关掉后 ↑／↓ 不再被插件接管，编辑器恢复原生行为。 |
-| `limit` | `100` | 一次最多往回翻多少条自己发过的消息，1–200；助手、子 Agent 与框架注入的消息不占条数。 |
-
 ### `dragReference`
 
 `enabled` 默认是 `true`。关掉后输入框不再接受拖动过来的行；侧栏的行仍然可以拖动排序，已经插进草稿的引用不受影响。
@@ -118,12 +109,12 @@ OhMyDSH 提供峰谷模型路由、提示词候选、输入历史、拖动引用
 
 ## 从三个旧插件迁移
 
-字段是一一对应的，只是多套了一层段名：峰谷动态的 `enabled`/`sessions`/`peakWindows`/`offPeakRoute`/`timeZone` 前面加 `peakValley:`，提示词候选的字段前面加 `candidates:`，输入历史加 `history:`。
+字段是一一对应的，只是多套了一层段名：峰谷动态的 `enabled`/`sessions`/`peakWindows`/`offPeakRoute`/`timeZone` 前面加 `peakValley:`，提示词候选的字段前面加 `candidates:`。输入历史已交给 DSH 内置功能，本插件不再有 `history` 段；旧配置里留着它会被忽略，不会报错。
 
 步骤：
 
 1. 把 `cordis.patch.yml` 里 `peak-valley-model` 那一行替换成 `oh-my-dsh`，把原来的 `config` 原样搬到 `peakValley:` 下面。旧的 `timeline` 字段（0.20 之前的遗留）不用搬，现在由 `peakWindows` 决定。
-2. 提示词候选的配置原来在它自己的 bundle 里，搬到 `candidates:` 下面；输入历史搬到 `history:` 下面。
+2. 提示词候选的配置原来在它自己的 bundle 里，搬到 `candidates:` 下面。旧插件里的输入历史配置可以直接删除。
 3. 从 `dsh.profile.bundles` 和 profile 的 `dependencies` 里删掉三个旧包，装上 `oh-my-dsh`。
 4. 重启 DSH。
 
@@ -143,13 +134,13 @@ OhMyDSH 提供峰谷模型路由、提示词候选、输入历史、拖动引用
 
 ### 会话消息
 
-在会话 A 里说「问问『文档审阅』那个会话，README 的安装步骤改完没有」。A 的 agent 调 `message_session`，把这句话投进那个会话；对方收到一条注明「来自 A（不是用户本人）」的普通消息，可以接着干活，也可以直接回复。回复同样走 `message_session`，回到 A。
+在会话 A 里说「问问『文档审阅』那个会话，README 的安装步骤改完没有」。A 的 agent 调 `message_session`，把这句话投进那个会话；对方收到一条标为 relay / `agent-message`、来自 A 的普通消息（正文以 `Session <A 的 id> sent a message: ` 开头），可以接着干活，也可以直接回复。回复同样走 `message_session`，回到 A。
 
 `message_session` 接受必填的 `session` 与 `message`。`session` 用会话 ID 或**精确标题**都可以：标题不唯一时工具会列出候选和各自的 ID，让你挑一个。目标必须是普通会话——子代理继续用 DSH 自带的 `send_message`；归档的会话要先在侧栏取消归档。
 
 只有普通会话里由用户本人发起的回合能主动发消息。若本回合是别的会话发来的消息触发的，就只能回给那个发送方，不能顺手发给第三方。中继链最多 8 跳：一条链上第 4 个来回之后，工具会拒绝并让你在目标会话里接手，免得两个会话一直互刷模型额度。同一个回合最多投 4 条，超出的部分留到下一回合。计划模式、访客回合和子代理会话都用不了这个工具。
 
-消息落在对方的收件箱里：对方空闲就开一轮，忙就排队，不会打断它手上的工作。工具的返回值里 `durable` 说明持久化后端是否确认这次投递；`false` 表示消息已被接受，但还没落盘。
+消息落在对方的收件箱里：对方空闲就开一轮，忙就排队，不会打断它手上的工作。工具返回 `{ sessionId, title, messageId }`；`messageId` 只表示收件箱已经接受这条消息，不承诺它已经处理或落盘。
 
 ### 工作区目录迁移
 
@@ -182,7 +173,7 @@ OhMyDSH 提供峰谷模型路由、提示词候选、输入历史、拖动引用
 ### 峰谷动态
 
 - 开关是**按会话**的，没有全局默认开。`lastToggle` 只影响新建会话的那一次继承。设置页可以一键清空所有会话的覆盖。
-- 路由靠**改写会话的模型位**（`sessionController.selectModel`）实现，不拦请求、不改 `agent/request`。改请求会被 Harness 判成 `proposed X after step preparation fixed Y` 并报错。
+- 路由靠**改写会话的模型位**（`agent.model.select`）实现，不拦请求、不改 `agent/request`。改请求会被 Harness 判成 `proposed X after step preparation fixed Y` 并报错。只写这一个会话的选择，不改全局默认模型。
 - 换路由时丢掉承自原模型的 `reasoningEffort`，避免把不支持的强度硬套到另一条路由。
 - 用户手动换模型 → 这个会话自动关掉（只删这个会话的键，并记一次 `lastToggle`）。
 - 对齐时机：插件启动、每 15 秒巡检、每轮结束、开关变更。轮次中途到点不切，等这一轮结束再切，避免同一轮前后换路由。
@@ -196,17 +187,14 @@ OhMyDSH 提供峰谷模型路由、提示词候选、输入历史、拖动引用
 
 ### 输入历史
 
-- 只在「草稿为空」且光标在首行/末行时接管 ↑／↓；多行草稿里把方向键留给光标移动。
-- 读的是**你自己发出去的消息文本**（wire text）；助手消息、子 Agent 的 `agent-message`、运行时上下文／技能目录／压缩摘要等框架注入内容都不参与召回，也不占召回条数。带文件引用的消息召回后是 `@[标签](dsh-file:…)` 这种原文，不会还原成 chip；图片和附件不参与召回。
-- 历史按会话隔离，只读，不写会话日志。
+DSH 自己的输入框已经支持按 ↑／↓ 召回本会话里你发过的消息（`recallHistory`，含草稿为空、光标位置、编辑与 Esc 的规则），并且它的键盘处理在插件观察之前就完成。早期 OhMyDSH 也会接管这对方向键，但实际上抢不到；现在这段实现、`history` 配置和设置板块都已删除，行为完全由 DSH 决定。旧配置中残留的 `history` 段只是被忽略。
 
 ## 已知边界
 
-- 输入历史召回的是线上文本，不是原始编辑态：`@` 引用的 chip、粘贴的图片都找不回来。
-- 提示词候选和输入历史都是只读的旁观者；它们不会改会话内容，也不会替你发消息。输入历史只读会话日志，不请求模型、不消耗模型额度；提示词候选每回合结束会请求一次模型，不需要时可在 OhMyDSH 页关掉。
+- 提示词候选是只读的旁观者；它不会改会话内容，也不会替你发消息，但每回合结束会请求一次模型，不需要时可在 OhMyDSH 页关掉。
 - 峰谷动态依赖「模型位」这条路：如果某个 provider 的模型不在模型目录里（DSH 0.3.0 起是 `models` Remote 命名空间的 `catalog`），设置页会保留配置值但无法选中它。
 - 输入框控件和设置页使用 DSH Desktop / Web 的客户端槽位。会话创建、会话消息与工作区迁移都是宿主侧能力。
-- 会话消息是插件自己的一条通道：DSH 的 `send_message` 只认同一个 subagent 树，普通会话各是一棵树，宿主没有可以放宽的配置。因此投递用宿主给界面用的会话入口，授权、跳数上限和「不是用户本人发的」归属说明都由插件负责。
+- 会话消息是插件自己的一条通道：DSH 的 `send_message` 只认同一个 subagent 树，普通会话各是一棵树，宿主没有可以放宽的配置。因此投递用宿主给界面用的会话入口，授权与跳数上限由插件负责；发送方用 `source` 的 `agent-message` / `relay` / `senderSessionId` 标注，正文对齐宿主官方工具的两段式格式。
 - 工作区迁移是**离线语义**：运行中的工作区不能迁；迁移改的是 DSH 的记录，磁盘上的项目文件夹要自己搬（先关掉会话再搬）。
 - 拖动引用能拖的行由 DSH 决定：会话行只在有排序权限、并且不是空白或已归档时才可拖，未分组和归档列表里的行拖不动。它是客户端能力，依赖宿主注册的 `@` 引用源，精简化到没有那个源的 profile 里不会生效。
 - 拖动引用的计数只看草稿里的会话芯片，手打 `@[…](dsh-session:…)` 文本不计入，超过 3 个仍会被 DSH 自己拒绝。
@@ -228,17 +216,16 @@ npm test                   # node --test test/*.test.mjs
 | `lib/peak-valley/state.js` | `routeAt(cfg, now)`：唯一的时段决策点 |
 | `lib/candidates/index.js` | 提示词候选的宿主半边：生成、去重、缓存 |
 | `lib/candidates/candidates.js` | 纯函数：重建请求消息、解析输出 |
-| `lib/history/index.js` | 输入历史的宿主半边：读会话文本 |
 | `lib/session-creation/` | 注册 agent 工具，创建普通会话并投递首条任务 |
 | `lib/session-messaging/` | 注册 `message_session`：解析目标会话、校验本轮授权、投递与回复通道、中继跳数上限 |
 | `lib/workspace-move/` | 工作区目录迁移：项目键、zstd 头部帧改写、迁移与回滚、宿主端口与 `relocate_workspace` 工具 |
 | `lib/workspace-status/config.js` | 工作区状态的配置段：只有开关，逻辑全在 `client.js` |
 | `lib/remote.js` / `lib/typert.js` | Typert Remote 的 spec 与 manifest |
-| `lib/service.js` | 服务 `ohMyDsh` 的四个方法 |
+| `lib/service.js` | 服务 `ohMyDsh` 的三个方法 |
 | `client.js` | 浏览器半边，提供输入框槽位与 OhMyDSH 设置页 |
 | `cordis.patch.yml` | bundle 的安装行 |
 
-测试分三档：`period`/`state`/`history`/`candidates` 是纯函数，`peak-valley-host`/`session-creation`/`session-messaging`/`workspace-move` 用替身或临时目录跑宿主逻辑，`peak-valley-client`/`peak-valley-interaction`/`merge` 用 jsdom + React 18 真的渲染和点击。
+测试分三档：`period`/`state`/`candidates` 是纯函数，`peak-valley-host`/`session-creation`/`session-messaging`/`workspace-move` 用替身或临时目录跑宿主逻辑，`peak-valley-client`/`peak-valley-interaction`/`merge`/`drag-reference` 用 jsdom + React 18 真的渲染和点击。
 
 ## 文档
 

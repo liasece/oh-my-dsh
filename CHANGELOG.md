@@ -2,6 +2,12 @@
 
 ## 未发布
 
+- 按 DSH 0.3.0-rc.3 复核并收敛重复实现。**移除已失效的输入历史功能**：DSH 输入框自己的 ↑/↓ 召回（`recallHistory`）优先级更高，旧插件处理器实际抢不到按键，`history.enabled=false` 也关不掉它。现在删掉 `history` 配置段、设置板块、按键监听、`lib/history/` 与 `ohMyDsh/history` Remote 方法；旧 profile 保留的 `history` 字段会被忽略，使用 DSH 内置输入历史即可。
+- 峰谷动态改走 `agent.model.select`（`agent.model.current` 读选择），不再调用会把全局默认模型也改掉的 `sessionController.selectModel`；写前按模型目录与 `resolveCallConfig` 校验并复查等待期间用户有没有改选择，用 `turnBoundaryOf().openTurnStartSeq` 判断正在进行的轮次（插件重载后也准确），只改 `reasoningEffort` 也算用户手动接管。
+- `message_session` 的正文对齐宿主 `session_send_message`（`Session <发送方 id> sent a message: ` 加原文，两段 text block），结果改为 `{ sessionId, title, messageId }`：只确认收件箱接受，不再用 `sessions.flush` 声称已落盘；等待 `resolveAgent` 时与取消信号赛跑，恢复回来后重新检查归档/子代理。
+- `create_session` 不再调用私有的 `approval.effectivePolicy`，改用公开的 `overrideOf(session) ?? config.policy`；非 `custom` 的权限预设改用 `permissionPresets.set`，补回 `auto` 的准入检查。
+- 拖动引用接入 0.3.0 的输入门面：优先 `canInsertReferences()` → `focus()` → `addReferences([ref])`，旧宿主回退 `insertReference`；识别 `application/x-dsh-session`（不可排序会话行只有它），宿主叠层用 `elementsFromPoint` 先找顶层非落区元素，再确认是本会话可编辑卡片。
+- 工作区迁移的内存索引对齐加固：先检查 `sessionPaths` / `headers` / `invalidSessionPaths` / `missingSessionPaths` / `entity.record` 形状，预检不过不写任何字段；缺的 headers 从迁移计划补；写后回读 `entity.path`、成员列表与 `getSessionHeaders()`，失败则诚实返回 `reindexed: false` 交给重启。
 - 新增工作区状态。侧栏的工作区行标题后显示一个与会话行状态点一致的聚合状态点：按已注册目录路径递归汇总该工作区和所有子孙工作区的会话（无论「按工作区」还是「工作区树」分组），优先级为待用户处理 > 失败 > 运行中 > 未读完成；悬停列出各状态会话数与点击目标，点击直接打开最需要关注的会话且不触发展开/折叠。子代理运行中、归档/空白/隐藏会话的口径和会话行一致。配置新增 `workspaceStatus.enabled`（默认开），设置页新增「工作区状态」板块；状态点用复用宿主 `StateDot` 的独立 React root 补在宿主工作区行 DOM 上（宿主没有工作区行槽位），随快照、语言与开关刷新并在卸载时清理。
 - 适配 DSH 0.3.0-rc.1（`engines.dsh` 改为 `^0.3.0-rc.1`）。三个 agent 工具（`create_session`、`message_session`、`relocate_workspace`）从已被删除的 `ctx.tools.register(tool, { when })` 改成按 Agent 注册：普通顶层会话可见，子代理、计划模式与功能关闭时不可见，Agent 结束即清理，开关和计划模式变化会立刻重算。`ctx.agents.isOwnedBy` 在 0.3.0 已删除，改用 subagent 树根判定。另外，`relocate_workspace` 在计划模式里也不再提供（迁移会写 DSH 记录，属于写操作）。开发依赖同步到 0.3.0 线（typert-protocol 0.3.0-rc.1、schemastery 3.20.0，并补上 protocol 的 cordis peer）。
 - 浏览器半边适配 DSH 0.3.0-rc.1：模型目录从 `remote.session.modelCatalog()` 迁到 `remote.models.catalog()`；候选采纳后改用 `conversation.input.for(actx).focus()` 把焦点交回输入框（`inputActions.focus` 已删除）；折叠板块的 `inert` 写成 React 19 认的形式；宿主 0.3.0 自带的会话行拖放与本插件的拖动引用重叠，插件开启时由插件接手那一格，关闭时交还宿主。
