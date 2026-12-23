@@ -20,3 +20,5 @@
           enabled: true
         workspaceMove:
           enabled: true
+        workspaceTreeMove:
+          enabled: true

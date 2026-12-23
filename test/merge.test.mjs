@@ -140,7 +140,7 @@ async function applyClient(exports, { configForms, remote, shortcuts, conversati
   return { slots, dictionaries, mounted }
 }
 
-test('合并后：一个模块、一次挂载、三个 Remote 方法', async () => {
+test('合并后：一个模块、一次挂载、一组 Remote 方法', async () => {
   const exports = loadClient()
   assert.equal(typeof exports.apply, 'function')
   for (const service of ['slots', 'remote', 'shortcuts', 'sessions', 'locale', 'remote.models']) {
@@ -152,11 +152,16 @@ test('合并后：一个模块、一次挂载、三个 Remote 方法', async () 
   assert.equal(mounted.length, 1, '三个功能共用一次 $mount')
   const spec = mounted[0]
   assert.equal(spec.package, 'oh-my-dsh')
-  const methods = ['ohMyDsh/candidates', 'ohMyDsh/moveWorkspace', 'ohMyDsh/workspaces']
+  const methods = [
+    'ohMyDsh/candidates', 'ohMyDsh/moveWorkspace', 'ohMyDsh/moveWorkspaceTree',
+    'ohMyDsh/previewWorkspaceTreeMove', 'ohMyDsh/workspaces',
+  ]
   assert.deepEqual(Object.keys(spec.methods).sort(), methods)
   for (const name of methods) assert.equal(spec.methods[name].service, 'ohMyDsh', `${name} 属于同一个服务`)
   assert.deepEqual(spec.methods['ohMyDsh/workspaces'].parameters, [], '列出工作区不带参数')
   assert.deepEqual(spec.methods['ohMyDsh/moveWorkspace'].parameters.map(parameter => parameter.wire), ['request'])
+  assert.deepEqual(spec.methods['ohMyDsh/previewWorkspaceTreeMove'].parameters.map(parameter => parameter.wire), ['request'])
+  assert.deepEqual(spec.methods['ohMyDsh/moveWorkspaceTree'].parameters.map(parameter => parameter.wire), ['request'])
 })
 
 test('合并后：各功能的槽位都在，设置合成一页', async () => {
@@ -190,6 +195,7 @@ test('合并后：各功能的槽位都在，设置合成一页', async () => {
     'oh-my-dsh.peak-valley',
     'oh-my-dsh.candidates',
     'oh-my-dsh.drag-reference',
+    'oh-my-dsh.workspace-tree',
   ]
   for (const ns of namespaces) {
     assert.ok(dictionaries.has(ns), `应注册 ${ns} 的字典`)

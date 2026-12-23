@@ -1,6 +1,6 @@
 # OhMyDSH
 
-OhMyDSH brings seven features to DSH.
+OhMyDSH brings eight features to DSH.
 
 - **Peak/valley routing** — swap the session's model seat to a per-window route inside configured hours, and to an off-peak route outside them.
 - **Prompt candidates** — after a turn ends, ask the current model for a few one-click next prompts.
@@ -8,6 +8,7 @@ OhMyDSH brings seven features to DSH.
 - **Session creation** — ask your agent to start a separate conversation with a task. Open it from the sidebar to continue.
 - **Session messages** — let one conversation hand a message to another independent conversation; the receiver answers with the same tool.
 - **Project directory** — point a project at a new directory and move every conversation stored under the old one with it; the old logs stay in a backup.
+- **Workspace tree migration** — drag a workspace onto another workspace tree, confirm, and the project folder moves under the target directory while DSH, Codex and Claude Code path settings and conversation records follow it.
 - **Workspace status** — a sidebar workspace row shows one aggregate status dot for sessions in that workspace and its nested child workspaces; click it to open the session that needs attention most.
 
 All settings live on one OhMyDSH page, with a switch for each feature.
@@ -23,6 +24,7 @@ All settings live on one OhMyDSH page, with a switch for each feature.
 | Session creation | Starts a user-visible conversation with an initial task | The `create_session` agent tool and the DSH sidebar | Settings → OhMyDSH → Session creation |
 | Session messages | Passes a message between two independent conversations, with a reply channel | The `message_session` agent tool | Settings → OhMyDSH → Session messages |
 | Project directory | Moves a project and its conversation logs to a new directory, keeping a backup | Settings → OhMyDSH → Project directory (agent side: the `relocate_workspace` tool) | The section's capsule switch |
+| Workspace tree migration | Drags a workspace into another workspace tree, moves its project folder after confirmation, and updates DSH, Codex and Claude Code path settings and conversation records | Drag between sidebar workspace rows; Settings → OhMyDSH → Workspace tree migration | The section's capsule switch |
 
 ## Install
 
@@ -66,6 +68,8 @@ Each feature has a section in the profile's `cordis.patch.yml`. Fields exposed i
       enabled: true
     workspaceMove:
       enabled: true
+    workspaceTreeMove:
+      enabled: true
 ```
 
 | Section | Fields |
@@ -77,6 +81,7 @@ Each feature has a section in the profile's `cordis.patch.yml`. Fields exposed i
 | `dragReference` | `enabled` (default `true`). Dropping a row on the composer inserts a reference; sidebar rows stay draggable for reordering when it is off. |
 | `workspaceStatus` | `enabled` (default `true`). Shows the aggregate status dot on sidebar workspace rows; turning it off leaves conversations and sidebar grouping unchanged. |
 | `workspaceMove` | `enabled` (default `true`). Moving a project has no tunables: the target must exist, a project with open conversations is refused, and old logs always go to a backup. |
+| `workspaceTreeMove` | `enabled` (default `true`). Turning it off leaves DSH's native same-parent workspace reordering in charge. The target must exist and have no same-named project, live DSH conversations and running third-party harnesses refuse the move; none of those checks are configurable. Its switch is independent of `workspaceMove`. |
 
 ## Starting a separate conversation
 
@@ -113,6 +118,16 @@ Rules and limits:
 - Restart DSH afterwards to rebuild the index. The plugin realigns the in-memory index as far as it can; `reindexed: false` in the result means a restart is required.
 - A failed move rolls back: new logs are removed, the backup is moved back, the record is untouched. A successful move keeps the backup so the originals remain recoverable.
 
+## Migrating a workspace into another tree
+
+Drag a workspace row onto a workspace row **under another parent** (for example a nested workspace onto a root workspace, or into another workspace's nested tree). A hint says “Release to migrate …”; releasing opens a read-only preview, and only confirming writes anything. Dragging among siblings keeps DSH's native reorder and never opens the migration dialog.
+
+- The destination is `<target workspace directory>/<source directory name>`. The actual project folder moves in one `rename`. Registered descendant workspaces move with it by path prefix, and deeper project directories inside the source subtree that have no workspace of their own move too. The target must exist, must not be inside the source, and must not already hold a same-named project or belong to another registered workspace; a destination on another filesystem is refused (put the folder on the destination disk first).
+- The preview lists the new path, every affected workspace and conversation count, and how many records DSH, Codex and Claude Code will update. A live DSH conversation in the source subtree refuses the move. The plugin checks Codex, Claude Code, OpenCode, Aider, Gemini CLI and Goose processes whose working directory is inside the source tree; if any are using it, it names them with PIDs and asks you to close them and **Check again**. If the process list cannot be read, the dialog says so instead of claiming success.
+- Confirmation updates DSH's workspace records, conversation log headers and in-memory indexes through the same core and backups as Project directory. For Codex it rewrites `config.toml` header keys, `.codex-global-state.json` and its SQLite copy, `threads.cwd`, `project_roots.path` and rollout JSONL in the highest `state_N.sqlite`; for Claude Code it updates `~/.claude.json`, the encoded `~/.claude/projects/` directories, `sessions-index.json`, JSONL and `history.jsonl`. Only path fields and path keys change, never prompts, command text or output. A path already registered for another project in Codex or Claude Code is reported as `harness-conflict`; other harnesses are only detected, their path settings are not rewritten.
+- Any failure rolls back in this order: the project folder moves back, migrated DSH records switch back, and external files roll back through the file transaction in reverse (including renamed Claude project directories and the SQLite undo). A successful move keeps the backup under `~/.dsh/backups/workspace-move/<same timestamp>/`: DSH's old project directory keeps its project-key name, external originals are under `harness-files/files/`, and deeper-project backups are under `<timestamp>-extra/`. Restart DSH to rebuild the index; whenever deeper projects moved, `reindexed` is `false` because those sessions have no workspace record to reindex in place, so a restart is required. Reopen Codex and Claude Code to make them read the new paths.
+- This moves the real project folder. Project directory under Settings only rewrites DSH records and leaves the folder where it is; the two entries serve different jobs.
+
 ## Dragging a session or workspace into a message
 
 Drag a session row or a workspace row from the sidebar onto the composer. While the pointer is over the composer area a hint line above it says what will land, and releasing inserts a reference chip:
@@ -145,6 +160,7 @@ Keep `lastToggle`: it records whether the last manual action was "on" or "off" a
 - **Candidates** only generate when the session sits on a finished turn, deduped by log length; Tab is consumed inside the composer card only, and nothing is written to the session log.
 - **Session messages** are a plugin-owned channel: DSH's `send_message` is scoped to one subagent tree, every ordinary conversation is its own tree, and no host setting widens it. Delivery therefore uses the host's own session entry point, while authorization and the hop cap are the plugin's responsibility; the sender is attributed through `source` (`agent-message` / `relay` / `senderSessionId`) and the text matches the host tool's two-block format.
 - **Project directory** is an offline operation: it cannot move a project while any of its conversations is open, it never moves the folder on disk, and the sidebar index rebuilds on the next DSH start.
+- **Workspace tree migration** moves the real project folder and only applies when the destination has a different owning parent. DSH treats all root workspaces without a registered parent as siblings of one implicit parent, so root-to-root dragging remains native reordering and does not open the dialog. Automatic path rewriting currently covers DSH, Codex and Claude Code; other harnesses are only checked for a running process. A failed move rolls back and the backup stays under `~/.dsh/backups/workspace-move/<timestamp>/`.
 - **Workspace status** is a client-side feature that fills the gap where DSH has no workspace-row slot. If DSH changes that row's DOM structure, the dot may break until the plugin is updated.
 - **Drag to reference** only inserts inside the composer area: over the conversation body the hint line just says to drop the row into the composer, and over the settings page or the sidebar nothing happens at all. When the Host registers no reference source, or the row's record has left the list, the hint line says so and the drop inserts nothing. Which rows are draggable is DSH's call: session rows need reorder access and must not be blank or archived, so ungrouped and archived lists cannot start a drag. It is a client-side feature that relies on the host's `@` reference source, so a profile without that source leaves it inert. Its reference cap only counts session chips already in the draft; typed `@[…](dsh-session:…)` text is not counted and DSH still refuses more than three.
 
@@ -159,7 +175,7 @@ npm install
 npm test
 ```
 
-`client.js` is the merged browser half; `index.js` plus `lib/` is the host half. `lib/workspace-move/` holds the directory move: project-key encoding, zstd header-frame rewriting, the migration with rollback, and the host port plus its `relocate_workspace` tool. `lib/session-messaging/` registers `message_session`: target resolution, the per-turn authorization projection, delivery with a reply channel, and the relay caps. `lib/workspace-status/config.js` is the switch for the client-side workspace status dot. Tests cover pure routing helpers, the host logic with fakes and temporary directories, and the real client components under jsdom.
+`client.js` is the merged browser half; `index.js` plus `lib/` is the host half. `lib/workspace-move/` holds the directory move: project-key encoding, zstd header-frame rewriting, the migration with rollback, and the host port plus its `relocate_workspace` tool. `lib/workspace-tree-move/` holds workspace tree migration: cross-tree drag validation, Codex / Claude Code path adapters, running-harness detection, file transactions and host orchestration. `lib/session-messaging/` registers `message_session`: target resolution, the per-turn authorization projection, delivery with a reply channel, and the relay caps. `lib/workspace-status/config.js` is the switch for the client-side workspace status dot. Tests cover pure routing helpers, the host logic with fakes and temporary directories, and the real client components under jsdom.
 
 ## License
 

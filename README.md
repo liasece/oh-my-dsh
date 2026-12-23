@@ -1,6 +1,6 @@
 # OhMyDSH
 
-OhMyDSH 提供峰谷模型路由、提示词候选、拖动引用、会话创建、会话互发消息、工作区目录迁移和工作区状态。你可以在 DSH 里直接让 agent 开一个新会话，把任务交过去，再从侧栏接着聊；也可以让两个独立会话互相带话；还可以把某个项目改到新目录，让它名下的会话跟着搬过去；侧栏的工作区行会显示它和子工作区里会话的聚合状态，点一下就能打开最需要关注的会话。想把一个会话或一个工作区指给模型看，把侧栏的那一行拖进输入框就行。
+OhMyDSH 提供峰谷模型路由、提示词候选、拖动引用、会话创建、会话互发消息、工作区目录迁移、工作区树迁移和工作区状态。你可以在 DSH 里直接让 agent 开一个新会话，把任务交过去，再从侧栏接着聊；也可以让两个独立会话互相带话；还可以把某个项目改到新目录，让它名下的会话跟着搬过去，或者把侧栏工作区拖到另一个工作区树下，确认后连磁盘文件夹一起迁；侧栏的工作区行会显示它和子工作区里会话的聚合状态，点一下就能打开最需要关注的会话。想把一个会话或一个工作区指给模型看，把侧栏的那一行拖进输入框就行。
 
 输入框的 ↑ 输入历史已由 DSH 自带，不再由本插件接管，也没有单独开关（见[输入历史](#输入历史)）。
 
@@ -15,6 +15,7 @@ OhMyDSH 提供峰谷模型路由、提示词候选、拖动引用、会话创建
 | 会话创建 | agent 按要求新开一个会话，并把首条任务交给它 | 对话中的 `create_session` 工具，结果出现在 DSH 侧栏 | 设置 → OhMyDSH → 会话创建 |
 | 会话消息 | 一个会话把话带给另一个独立会话，收件方用同一个工具回复 | 对话中的 `message_session` 工具 | 设置 → OhMyDSH → 会话消息 |
 | 工作区目录 | 把一个工作区改到新目录，并把它的全部会话记录一起迁过去；旧记录留在备份里 | 设置 → OhMyDSH → 工作区目录（agent 侧是 `relocate_workspace` 工具） | 板块头的胶囊开关 |
+| 工作区树迁移 | 把工作区拖到另一个工作区树，确认后移动项目文件夹，并同步 DSH、Codex、Claude Code 的路径设置与会话记录 | 侧栏工作区行之间的拖动；设置 → OhMyDSH → 工作区树迁移 | 板块头的胶囊开关 |
 
 ## 安装
 
@@ -60,6 +61,8 @@ OhMyDSH 提供峰谷模型路由、提示词候选、拖动引用、会话创建
       enabled: true
     workspaceMove:
       enabled: true
+    workspaceTreeMove:
+      enabled: true
 ```
 
 ### `peakValley`
@@ -102,6 +105,10 @@ OhMyDSH 提供峰谷模型路由、提示词候选、拖动引用、会话创建
 ### `workspaceMove`
 
 `enabled` 默认是 `true`。关掉后设置页不显示这一项，agent 也拿不到 `relocate_workspace`；已有工作区与会话不受影响。迁移策略（目标必须已存在、有会话在跑就拒绝、旧日志一律进备份）不开放配置。
+
+### `workspaceTreeMove`
+
+`enabled` 默认是 `true`。关掉后跨父树拖动不再接管，侧栏工作区行仍按 DSH 原生方式在同父级内排序。目标目录必须存在且没有同名项目，DSH 活动会话与在用的第三方 Harness 会拒绝迁移；这些边界不开放配置。它与 `workspaceMove` 的开关彼此独立。
 
 ### `workspaceStatus`
 
@@ -152,6 +159,15 @@ OhMyDSH 提供峰谷模型路由、提示词候选、拖动引用、会话创建
 - 迁移后重启 DSH 完成索引重建：工作区注册表在启动时建立「会话 → 目录」索引。插件会尽量当场对齐内存索引，结果里 `reindexed` 为 `false` 就说明必须重启。
 - 失败会回滚：新写入的日志删除、备份挪回原位、工作区记录不变。成功时备份保留，可随时找回原件。
 
+### 工作区树迁移
+
+- 把一个工作区行拖到**另一个父级下**的工作区行上（例如把嵌套工作区拖到根工作区，或拖进另一个工作区下的子树）时，插件接管这次拖动。提示条会说明「松手后确认把 X 迁到 Y 目录下」；松手先向宿主取一份只读预览，弹窗确认后才会真正写盘。同一父级下的拖动仍交给 DSH 原生排序，不弹迁移窗。
+- 目标是 `<目标工作区目录>/<源目录名>`，整个**磁盘文件夹**用一次 `rename` 改名；源工作区名下已登记的子工作区按路径前缀一起改到新目录下，源子树里没有独立工作区登记的更深项目目录（称为「深渊」）也会一起搬。目标目录必须存在，目标不能是源自己的子目录，目标下已有同名项目、或被别的已登记工作区占用时拒绝；目标与源不在同一个文件系统时拒绝（先把项目放到目标所在磁盘再迁移）。
+- 确认前预览会列出新路径、受影响的工作区（含子工作区与各自会话数），以及 DSH、Codex、Claude Code 将同步的记录数。源子树下有活动 DSH 会话时拒绝；会检测当前目录落在源子树内的 Codex、Claude Code、OpenCode、Aider、Gemini CLI、Goose 进程，发现正在使用就列出名字和 PID，要求先关闭再点「重新检测」。读不到进程列表时明确提示自行确认，不假装检查过。
+- 确认后同步 DSH 工作区记录、会话日志头部与内存索引（沿用工作区目录迁移的同一内核与备份）：Codex 的 `config.toml` 表头键、`.codex-global-state.json` / SQLite、最高版本 `state_N.sqlite` 的 `threads.cwd`、`project_roots.path` 及 rollout JSONL；Claude Code 的 `~/.claude.json`、`~/.claude/projects/` 编码目录名、`sessions-index.json`、JSONL 和 `history.jsonl`。只改路径字段/路径键，不改提示词、命令文本或输出。目标路径在 Codex/Claude 已有记录时先报 `harness-conflict`；OpenCode 等其它工具目前只检测运行，不改它们的路径设置。
+- 任何一步失败都按「项目文件夹搬回 → 已迁的 DSH 工作区记录反向改回 → 外部文件事务逆序回滚（含 Claude 项目目录改名反向、SQLite 注册的 undo）」处理。成功时备份保留在 `~/.dsh/backups/workspace-move/<同一次时间戳>/`：DSH 旧项目目录仍是原来的项目键，外部原文件在 `harness-files/files/`，深层项目的迁移备份在 `<时间戳>-extra/`。迁移后重启 DSH 完成索引重建；只要搬过深层项目，`reindexed` 一定是 `false`（那些会话没有工作区记录可当场重索引），必须重启。Codex / Claude Code 重新打开后按新路径读取。
+- 这里移动的是真正的项目文件夹，和设置页「工作区目录」只改 DSH 记录、不搬文件夹是两件事；不要混用两种入口。
+
 ### 拖动引用
 
 - 拖动侧栏里的会话行或工作区行，输入框上方会出现一行提示，松手就插入一条引用芯片。指针停在会话正文上空时提示改为「放到输入框里就能引用」，在那里松手不会插入；拖到设置页或侧栏内部则什么都不发生。
@@ -195,7 +211,8 @@ DSH 自己的输入框已经支持按 ↑／↓ 召回本会话里你发过的�
 - 峰谷动态依赖「模型位」这条路：如果某个 provider 的模型不在模型目录里（DSH 0.3.0 起是 `models` Remote 命名空间的 `catalog`），设置页会保留配置值但无法选中它。
 - 输入框控件和设置页使用 DSH Desktop / Web 的客户端槽位。会话创建、会话消息与工作区迁移都是宿主侧能力。
 - 会话消息是插件自己的一条通道：DSH 的 `send_message` 只认同一个 subagent 树，普通会话各是一棵树，宿主没有可以放宽的配置。因此投递用宿主给界面用的会话入口，授权与跳数上限由插件负责；发送方用 `source` 的 `agent-message` / `relay` / `senderSessionId` 标注，正文对齐宿主官方工具的两段式格式。
-- 工作区迁移是**离线语义**：运行中的工作区不能迁；迁移改的是 DSH 的记录，磁盘上的项目文件夹要自己搬（先关掉会话再搬）。
+- 设置页的「工作区目录」是**离线语义**：运行中的工作区不能迁；它只改 DSH 的记录，磁盘上的项目文件夹要自己搬（先关掉会话再搬）。
+- 工作区树迁移会真正移动项目文件夹，只支持跨不同父级的工作区树；DSH 把没有已登记父级的根级工作区都视为同一隐式父级的兄弟，根到根拖动仍是原生排序，不会弹迁移窗。它自动改写的路径记录目前覆盖 DSH、Codex 与 Claude Code；其它 Harness 只参与运行检测。目标必须在同一套磁盘布局里可移动，失败会回滚，备份保留在 `~/.dsh/backups/workspace-move/<时间戳>/`。
 - 拖动引用能拖的行由 DSH 决定：会话行只在有排序权限、并且不是空白或已归档时才可拖，未分组和归档列表里的行拖不动。它是客户端能力，依赖宿主注册的 `@` 引用源，精简化到没有那个源的 profile 里不会生效。
 - 拖动引用的计数只看草稿里的会话芯片，手打 `@[…](dsh-session:…)` 文本不计入，超过 3 个仍会被 DSH 自己拒绝。
 - 工作区行没有官方的客户端槽位，工作区状态点是插件在宿主行 DOM 上补的节点，依附于宿主的工作区行结构（`data-row-key="workspace:<id>"`）。DSH 改这行的结构时，这个功能可能先失效，需要跟着调整。
@@ -219,13 +236,14 @@ npm test                   # node --test test/*.test.mjs
 | `lib/session-creation/` | 注册 agent 工具，创建普通会话并投递首条任务 |
 | `lib/session-messaging/` | 注册 `message_session`：解析目标会话、校验本轮授权、投递与回复通道、中继跳数上限 |
 | `lib/workspace-move/` | 工作区目录迁移：项目键、zstd 头部帧改写、迁移与回滚、宿主端口与 `relocate_workspace` 工具 |
+| `lib/workspace-tree-move/` | 工作区树迁移：跨树拖动校验、Codex / Claude Code 路径适配、运行中 Harness 检测、文件事务与宿主编排 |
 | `lib/workspace-status/config.js` | 工作区状态的配置段：只有开关，逻辑全在 `client.js` |
 | `lib/remote.js` / `lib/typert.js` | Typert Remote 的 spec 与 manifest |
-| `lib/service.js` | 服务 `ohMyDsh` 的三个方法 |
+| `lib/service.js` | 服务 `ohMyDsh` 的方法（候选、工作区列表、目录迁移、树迁移预览与执行） |
 | `client.js` | 浏览器半边，提供输入框槽位与 OhMyDSH 设置页 |
 | `cordis.patch.yml` | bundle 的安装行 |
 
-测试分三档：`period`/`state`/`candidates` 是纯函数，`peak-valley-host`/`session-creation`/`session-messaging`/`workspace-move` 用替身或临时目录跑宿主逻辑，`peak-valley-client`/`peak-valley-interaction`/`merge`/`drag-reference` 用 jsdom + React 18 真的渲染和点击。
+测试分三档：`period`/`state`/`candidates` 是纯函数，`peak-valley-host`/`session-creation`/`session-messaging`/`workspace-move`/`workspace-tree-move` 用替身或临时目录跑宿主逻辑，`peak-valley-client`/`peak-valley-interaction`/`merge`/`drag-reference`/`workspace-tree-client` 用 jsdom + React 18 真的渲染和点击。
 
 ## 文档
 

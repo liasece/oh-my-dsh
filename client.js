@@ -180,9 +180,121 @@ window.__ModuleLoader__.load({
       },
       required: ['ok'],
     }
+    const TREE_MOVE_REQUEST_JSON = {
+      type: 'object',
+      properties: {
+        workspaceId: { type: 'string', description: '被拖动的源工作区。' },
+        targetWorkspaceId: { type: 'string', description: '被拖入的目标工作区。' },
+      },
+      required: ['workspaceId', 'targetWorkspaceId'],
+    }
+    const TREE_WORKSPACE_JSON = {
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+        title: { type: 'string' },
+        fromPath: { type: 'string' },
+        toPath: { type: 'string' },
+        sessionCount: { type: 'number' },
+      },
+      required: ['id', 'title', 'fromPath', 'toPath', 'sessionCount'],
+    }
+    const TREE_HARNESS_JSON = {
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+        name: { type: 'string' },
+        exists: { type: 'boolean' },
+        running: { type: 'boolean' },
+        sessions: { type: 'number' },
+        settings: { type: 'number' },
+        files: { type: 'number' },
+        directories: { type: 'number' },
+      },
+      required: ['id', 'name', 'exists', 'running'],
+    }
+    const TREE_RUNNING_JSON = {
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+        name: { type: 'string' },
+        pid: { type: 'number' },
+        cwd: { type: 'string' },
+      },
+      required: ['id', 'name', 'pid'],
+    }
+    const TREE_PREVIEW_JSON = {
+      type: 'object',
+      properties: {
+        ok: { type: 'boolean' },
+        code: { type: 'string' },
+        message: { type: 'string' },
+        workspaceId: { type: 'string' },
+        title: { type: 'string' },
+        targetWorkspaceId: { type: 'string' },
+        targetTitle: { type: 'string' },
+        fromPath: { type: 'string' },
+        toPath: { type: 'string' },
+        workspaces: { type: 'array', items: TREE_WORKSPACE_JSON },
+        sessionCount: { type: 'number' },
+        sessionIds: { type: 'array', items: { type: 'string' } },
+        harnesses: { type: 'array', items: TREE_HARNESS_JSON },
+        running: { type: 'array', items: TREE_RUNNING_JSON },
+        runningChecked: { type: 'boolean' },
+        runningReason: { type: 'string' },
+      },
+      required: ['ok'],
+    }
+    const TREE_MOVE_RESULT_JSON = {
+      type: 'object',
+      properties: {
+        ...TREE_PREVIEW_JSON.properties,
+        movedTotal: { type: 'number' },
+        moved: { type: 'array', items: { type: 'string' } },
+        skipped: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { id: { type: 'string' }, reason: { type: 'string' } },
+            required: ['id', 'reason'],
+          },
+        },
+        bytes: { type: 'number' },
+        backupDir: { type: 'string' },
+        reindexed: { type: 'boolean' },
+      },
+      required: ['ok'],
+    }
 
     let candidatesRequest, strictCandidatesRequest, candidatesResult
     let workspacesResult, moveRequest, strictMoveRequest, moveResult
+    let treeMoveRequest, strictTreeMoveRequest, treePreviewResult, treeMoveResult
+    const treeWorkspace = z.object({
+      id: z.string(), title: z.string(), fromPath: z.string(), toPath: z.string(), sessionCount: z.number(),
+    })
+    const treeHarness = z.object({
+      id: z.string(), name: z.string(), exists: z.boolean(), running: z.boolean(),
+      sessions: z.number().optional(), settings: z.number().optional(), files: z.number().optional(), directories: z.number().optional(),
+    })
+    const treeRunning = z.object({ id: z.string(), name: z.string(), pid: z.number(), cwd: z.string().optional() })
+    const treePreviewFields = {
+      ok: z.boolean(),
+      code: z.string().optional(),
+      message: z.string().optional(),
+      workspaceId: z.string().optional(),
+      title: z.string().optional(),
+      targetWorkspaceId: z.string().optional(),
+      targetTitle: z.string().optional(),
+      fromPath: z.string().optional(),
+      toPath: z.string().optional(),
+      workspaces: z.array(treeWorkspace).optional(),
+      sessionCount: z.number().optional(),
+      sessionIds: z.array(z.string()).optional(),
+      harnesses: z.array(treeHarness).optional(),
+      running: z.array(treeRunning).optional(),
+      runningChecked: z.boolean().optional(),
+      runningReason: z.string().optional(),
+    }
     const TYPERT_REMOTE = createTypertRemoteInfo({
       package: PACKAGE,
       methods: {
@@ -281,6 +393,72 @@ window.__ModuleLoader__.load({
             })),
             description: '迁移报告；ok 为 false 时带原因码，工作区保持原样。',
             jsonSchema: MOVE_RESULT_JSON,
+          },
+        },
+        'ohMyDsh/previewWorkspaceTreeMove': {
+          service: 'ohMyDsh',
+          description: '预览把一个工作区拖入另一个工作区树后的目录、Harness 与 DSH 会话迁移计划。',
+          invocation: { kind: 'direct' },
+          parameters: [{
+            name: 'request',
+            description: '源工作区与目标工作区。',
+            source: 'json',
+            codec: {
+              mode: 'strict',
+              typeSymbol: `${PACKAGE}/types#WorkspaceTreeMoveRequest`,
+              create: () => (treeMoveRequest ??= z.object({ workspaceId: z.string(), targetWorkspaceId: z.string() })),
+              jsonSchema: { ...TREE_MOVE_REQUEST_JSON, additionalProperties: true },
+            },
+            strictCodec: {
+              mode: 'strict',
+              typeSymbol: `${PACKAGE}/types#WorkspaceTreeMoveRequest`,
+              create: () => (strictTreeMoveRequest ??= z.strictObject({ workspaceId: z.string(), targetWorkspaceId: z.string() })),
+              jsonSchema: { ...TREE_MOVE_REQUEST_JSON, additionalProperties: false },
+            },
+          }],
+          result: {
+            mode: 'strict',
+            typeSymbol: `${PACKAGE}#ohMyDsh/previewWorkspaceTreeMove:result`,
+            create: () => (treePreviewResult ??= z.object(treePreviewFields)),
+            description: '迁移预览；ok 为 false 时带原因码、受影响记录与正在运行的 Harness。',
+            jsonSchema: TREE_PREVIEW_JSON,
+          },
+        },
+        'ohMyDsh/moveWorkspaceTree': {
+          service: 'ohMyDsh',
+          description: '把工作区子树迁移到目标工作区目录下，并更新 DSH、Codex 与 Claude Code 的路径记录。',
+          invocation: { kind: 'direct' },
+          parameters: [{
+            name: 'request',
+            description: '源工作区与目标工作区。',
+            source: 'json',
+            codec: {
+              mode: 'strict',
+              typeSymbol: `${PACKAGE}/types#WorkspaceTreeMoveRequest`,
+              create: () => (treeMoveRequest ??= z.object({ workspaceId: z.string(), targetWorkspaceId: z.string() })),
+              jsonSchema: { ...TREE_MOVE_REQUEST_JSON, additionalProperties: true },
+            },
+            strictCodec: {
+              mode: 'strict',
+              typeSymbol: `${PACKAGE}/types#WorkspaceTreeMoveRequest`,
+              create: () => (strictTreeMoveRequest ??= z.strictObject({ workspaceId: z.string(), targetWorkspaceId: z.string() })),
+              jsonSchema: { ...TREE_MOVE_REQUEST_JSON, additionalProperties: false },
+            },
+          }],
+          result: {
+            mode: 'strict',
+            typeSymbol: `${PACKAGE}#ohMyDsh/moveWorkspaceTree:result`,
+            create: () => (treeMoveResult ??= z.object({
+              ...treePreviewFields,
+              movedTotal: z.number().optional(),
+              moved: z.array(z.string()).optional(),
+              skipped: z.array(z.object({ id: z.string(), reason: z.string() })).optional(),
+              bytes: z.number().optional(),
+              backupDir: z.string().optional(),
+              reindexed: z.boolean().optional(),
+            })),
+            description: '迁移报告；ok 为 false 时带原因码，已做的写入会回滚。',
+            jsonSchema: TREE_MOVE_RESULT_JSON,
           },
         },
       },
@@ -721,6 +899,27 @@ window.__ModuleLoader__.load({
 .omd-wsSpinner{box-sizing:border-box;display:inline-block;flex:none;width:14px;height:14px;border:2px solid var(--dsw-alias-label-tertiary);border-top-color:transparent;border-radius:50%;animation:omd-wsSpin 1.5s linear infinite}
 @keyframes omd-wsSpin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion: reduce){.omd-wsSpinner{animation:none}}
+/* 工作区树迁移：拖动时的目标提示、目标行描边，以及确认/错误对话框。 */
+.omd-wtHint{position:fixed;left:50%;bottom:28px;z-index:1200;transform:translateX(-50%);display:flex;align-items:center;gap:8px;max-width:min(720px,calc(100vw - 32px));padding:8px 14px;border:.5px solid var(--dsw-alias-border-l2);border-radius:999px;background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary);box-shadow:0 8px 24px rgba(0,0,0,.16);font-size:13px;line-height:20px;pointer-events:none;white-space:nowrap}
+.omd-wtHint[data-tone="warn"]{color:var(--dsw-alias-state-warn-primary);border-color:var(--dsw-alias-state-warn-primary)}
+.omd-wtHintText{overflow:hidden;text-overflow:ellipsis}
+.omd-wtTarget{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-2px;border-radius:var(--dsw-radius-sm)}
+.omd-wtBackdrop{position:fixed;inset:0;z-index:1300;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(0,0,0,.36)}
+.omd-wtDialog{box-sizing:border-box;width:min(580px,100%);max-height:calc(100vh - 48px);overflow:auto;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-lg,14px);background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary);box-shadow:0 18px 60px rgba(0,0,0,.24);padding:20px 22px}
+.omd-wtTitle{margin:0 0 8px;font-size:16px;line-height:24px;font-weight:600}
+.omd-wtText{margin:0 0 8px;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:20px}
+.omd-wtPath{display:block;margin:4px 0 8px;padding:8px 10px;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font-family:var(--ds-font-family-code,monospace);font-size:12px;line-height:18px;word-break:break-all}
+.omd-wtArrow{margin:0 8px;color:var(--dsw-alias-label-tertiary)}
+.omd-wtList{margin:8px 0;padding:0;list-style:none;display:flex;flex-direction:column;gap:6px}
+.omd-wtItem{display:flex;gap:8px;align-items:flex-start;padding:8px 10px;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-2);font-size:12px;line-height:18px}
+.omd-wtItemName{font-weight:500;color:var(--dsw-alias-label-primary);flex:none}
+.omd-wtItemText{color:var(--dsw-alias-label-secondary);min-width:0;word-break:break-word}
+.omd-wtItem[data-running="true"]{outline:1px solid var(--dsw-alias-state-warn-primary)}
+.omd-wtWarn{margin:8px 0;color:var(--dsw-alias-state-warn-primary);font-size:12px;line-height:18px}
+.omd-wtError{margin:8px 0;color:var(--dsw-alias-state-error-primary);font-size:12px;line-height:18px}
+.omd-wtOk{margin:8px 0;color:var(--dsw-alias-state-success-primary);font-size:13px;line-height:20px}
+.omd-wtActions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+.omd-wtMeta{margin:0 0 4px;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}
 `
 
     /** 模板替换：`{error}` 这类占位符。 */
@@ -3211,6 +3410,631 @@ window.__ModuleLoader__.load({
     }
     //#endregion
 
+    //#region 工作区树迁移
+    /**
+     * 把侧栏的工作区行拖到另一个工作区树上。
+     *
+     * DSH 自己的工作区拖动只允许同一父目录下重排。这里在捕获阶段旁听拖动：
+     * 落点进入别的树时接管 dragover/drop，松手后先向 Host 拿一份迁移预览，
+     * 弹窗确认后才执行。执行会移动磁盘上的项目目录，所以 Host 侧的检查
+     * （目标不存在、没有 DSH 会话在跑、第三方 Harness 没在用）是硬门槛。
+     */
+    const WORKSPACE_TREE_NS = 'oh-my-dsh.workspace-tree'
+    const workspaceTreeZh = {
+      'hint.move': '松手后确认把「{title}」迁到「{target}」目录下',
+      'hint.inside': '不能把「{title}」移进它自己的子目录',
+      'dialog.checking': '正在检查路径和运行中的 Harness…',
+      'dialog.title': '迁移「{title}」到「{target}」目录下？',
+      'dialog.paths': '项目文件夹会整体移动，旧路径不再保留。下列记录会一起更新：',
+      'dialog.warning': '旧会话记录会留在备份目录；任何一步失败都会按原样恢复。',
+      'dialog.harnesses': '将同步的 Harness',
+      'dialog.close': '关闭',
+      'dialog.cancel': '取消',
+      'dialog.confirm': '迁移到这个目录',
+      'dialog.moving': '正在迁移…',
+      'dialog.recheck': '重新检测',
+      'dialog.closeRunning': '关闭这些 Harness 后点「重新检测」。',
+      'dialog.runningTitle': '有第三方 Harness 正在使用这个工作区',
+      'dialog.runningLine': '{name}（PID {pid}）',
+      'dialog.runningHint': '请先关闭它们，再重新检测；迁移期间不要有进程在旧目录里读写。',
+      'dialog.unchecked': '无法确认第三方 Harness 是否在运行（{reason}）。请自行确认 Codex 与 Claude Code 已关闭。',
+      'dialog.failedTitle': '无法迁移',
+      'dialog.successTitle': '已迁移到新目录',
+      'dialog.successMoved': '已迁移 {n} 条 DSH 会话记录。',
+      'dialog.successBackup': '备份目录：',
+      'dialog.successRestart': '重启 DSH 后工作区树与历史索引会按新路径重建。',
+      'dialog.successHarness': 'Codex 与 Claude Code 重新打开后会按新路径读取记录。',
+      'dialog.skipped': '另有 {n} 条会话因为目标目录已有同 id 记录没有迁移，原记录在备份里。',
+      'dialog.done': '完成',
+      'dialog.detail': '将更新 {n} 个工作区、{sessions} 条会话（含子工作区与更深的项目目录）。',
+      'harness.dsh': 'DSH',
+      'harness.codex': 'Codex',
+      'harness.claude-code': 'Claude Code',
+      'harness.none': '没有发现需要同步的路径设置',
+      'count.sessions': '{n} 条会话',
+      'count.settings': '{n} 项设置',
+      'count.files': '{n} 个文件',
+      'count.directories': '{n} 个目录',
+      'count.skip': '未发现记录',
+      'code.disabled': '工作区树迁移已在设置里关闭。',
+      'code.unavailable': '当前部署无法迁移工作区树。',
+      'code.unknown-workspace': '找不到这个工作区，可能已经被删除。',
+      'code.invalid-request': '缺少工作区参数。',
+      'code.invalid-source': '不能迁移这个源目录。',
+      'code.source-missing': '源项目目录已经不存在。',
+      'code.target-missing': '目标工作区目录不存在。',
+      'code.target-not-directory': '目标路径不是目录。',
+      'code.target-same': '这个工作区已经直接位于目标工作区树中。',
+      'code.target-inside-source': '不能把工作区移进它自己的子目录。',
+      'code.target-exists': '目标目录下已经有同名项目，先改源目录或目标目录的名字。',
+      'code.target-owned': '新路径已经属于另一个工作区。',
+      'code.target-cross-device': '项目目录与目标不在同一个文件系统，请先把目录放到目标所在磁盘再迁移。',
+      'code.live-sessions': '这个工作区树里还有 DSH 会话正在运行，先关掉它们再迁移。',
+      'code.harness-running': '检测到第三方 Harness 正在使用这个工作区，请先关闭。',
+      'code.harness-conflict': '目标路径在第三方 Harness 中已有记录：{message}',
+      'code.io': '迁移失败：{message}',
+    }
+    const workspaceTreeEn = {
+      'hint.move': 'Release to migrate “{title}” under “{target}”',
+      'hint.inside': '“{title}” cannot move inside its own subdirectory',
+      'dialog.checking': 'Checking paths and running harnesses…',
+      'dialog.title': 'Migrate “{title}” under “{target}”?',
+      'dialog.paths': 'The project folder moves as a whole and the old path is not kept. These records move with it:',
+      'dialog.warning': 'Old conversation records stay in a backup, and any failed step is rolled back.',
+      'dialog.harnesses': 'Harnesses to update',
+      'dialog.close': 'Close',
+      'dialog.cancel': 'Cancel',
+      'dialog.confirm': 'Migrate here',
+      'dialog.moving': 'Migrating…',
+      'dialog.recheck': 'Check again',
+      'dialog.closeRunning': 'Close these harnesses, then select Check again.',
+      'dialog.runningTitle': 'A third-party harness is using this workspace',
+      'dialog.runningLine': '{name} (PID {pid})',
+      'dialog.runningHint': 'Close it first and check again; no process should read or write the old directory during the move.',
+      'dialog.unchecked': 'Could not confirm whether a third-party harness is running ({reason}). Make sure Codex and Claude Code are closed.',
+      'dialog.failedTitle': 'Cannot migrate',
+      'dialog.successTitle': 'Migrated to the new directory',
+      'dialog.successMoved': 'Moved {n} DSH conversation records.',
+      'dialog.successBackup': 'Backup directory:',
+      'dialog.successRestart': 'Restart DSH so the workspace tree and history index rebuild on the new path.',
+      'dialog.successHarness': 'Reopen Codex and Claude Code to read records from the new path.',
+      'dialog.skipped': '{n} conversations stayed put because the destination already had their id; the old records are in the backup.',
+      'dialog.done': 'Done',
+      'dialog.detail': '{n} workspaces and {sessions} conversations will be updated, including child workspaces and deeper project directories.',
+      'harness.dsh': 'DSH',
+      'harness.codex': 'Codex',
+      'harness.claude-code': 'Claude Code',
+      'harness.none': 'No path settings needed updating',
+      'count.sessions': '{n} conversations',
+      'count.settings': '{n} settings',
+      'count.files': '{n} files',
+      'count.directories': '{n} directories',
+      'count.skip': 'No records found',
+      'code.disabled': 'Workspace tree migration is off in settings.',
+      'code.unavailable': 'This deployment cannot migrate workspace trees.',
+      'code.unknown-workspace': 'That workspace no longer exists.',
+      'code.invalid-request': 'A workspace id is missing.',
+      'code.invalid-source': 'This source directory cannot be migrated.',
+      'code.source-missing': 'The source project directory no longer exists.',
+      'code.target-missing': 'The target workspace directory does not exist.',
+      'code.target-not-directory': 'The target path is not a directory.',
+      'code.target-same': 'This workspace already sits directly in that workspace tree.',
+      'code.target-inside-source': 'A workspace cannot move inside its own subdirectory.',
+      'code.target-exists': 'The target directory already has an entry with the same name. Rename the source or target directory first.',
+      'code.target-owned': 'The new path already belongs to another workspace.',
+      'code.target-cross-device': 'The project folder and the destination are on different filesystems. Move the folder onto the destination disk first.',
+      'code.live-sessions': 'DSH conversations are still running in this workspace tree. Close them, then migrate.',
+      'code.harness-running': 'A third-party harness is using this workspace. Close it first.',
+      'code.harness-conflict': 'The target path already exists in a third-party harness: {message}',
+      'code.io': 'Migration failed: {message}',
+    }
+    const WORKSPACE_TREE_WORKSPACE = '[data-row-key^="workspace:"]'
+
+    /** 浏览器侧的路径比较，口径与宿主 `paths.js` 一致。 */
+    function treeNormalizePath(path) {
+      const value = String(path).replaceAll('\\', '/').replace(/\/+$/u, '')
+      return value === '' ? '/' : value
+    }
+    function treeWindowsPath(path) {
+      return /^[A-Za-z]:[/\\]/u.test(path) || path.startsWith('\\\\')
+    }
+    function treeSamePath(left, right) {
+      const a = treeNormalizePath(left)
+      const b = treeNormalizePath(right)
+      return a === b || (treeWindowsPath(a) && treeWindowsPath(b) && a.toLowerCase() === b.toLowerCase())
+    }
+    function treeIsInside(child, parent) {
+      const a = treeNormalizePath(child)
+      const b = treeNormalizePath(parent)
+      if (a === b) return true
+      const prefix = b === '/' ? '/' : `${b}/`
+      return (treeWindowsPath(a) && treeWindowsPath(b) ? a.toLowerCase() : a)
+        .startsWith(treeWindowsPath(a) && treeWindowsPath(b) ? prefix.toLowerCase() : prefix)
+    }
+    function treeBaseName(path) {
+      const value = treeNormalizePath(path)
+      if (value === '/') return ''
+      return value.slice(value.lastIndexOf('/') + 1)
+    }
+    function treeChildPath(directory, name) {
+      const trimmed = String(directory).replace(/[\\/]+$/u, '')
+      const separator = trimmed.includes('\\') ? '\\' : '/'
+      return `${trimmed}${separator}${name}`
+    }
+
+    /** 从事件目标找到所在工作区树的工作区行；嵌套组优先取最近的那一个。 */
+    function workspaceRowAt(target) {
+      if (target === null || typeof target !== 'object' || typeof target.closest !== 'function') return null
+      const own = target.closest(WORKSPACE_TREE_WORKSPACE)
+      if (own !== null) return own
+      // 组的直接容器带 `--dsh-workspace-indent`（宿主为缩进层级写的样式变量）。
+      // 只在这层里找本组的工作区行，绝不一路爬到整个应用根——输入框所在的主
+      // 区域也能通过共同祖先“找到”侧栏，那样会把拖进输入框误当成拖到树上。
+      let element = target
+      while (element !== null && element !== undefined) {
+        const style = typeof element.getAttribute === 'function' ? element.getAttribute('style') ?? '' : ''
+        if (style.includes('--dsh-workspace-indent') && typeof element.querySelector === 'function') {
+          return element.querySelector(WORKSPACE_TREE_WORKSPACE)
+        }
+        element = element.parentElement
+      }
+      return null
+    }
+    function workspaceIdOfRow(row) {
+      const key = row.getAttribute?.('data-row-key')
+      if (typeof key !== 'string' || !key.startsWith('workspace:')) return undefined
+      const id = key.slice('workspace:'.length)
+      return id === '' ? undefined : id
+    }
+
+    /**
+     * 注册工作区树拖动。数据从宿主公开的 workspaces 快照读取；开关在每次拖动
+     * 与设置页里都检查，关掉后这里完全不动宿主的拖动行为。
+     */
+    function registerWorkspaceTreeMove(ctx) {
+      ctx.effect(
+        () => ctx.locale.register(WORKSPACE_TREE_NS, { zh: workspaceTreeZh, en: workspaceTreeEn }),
+        'oh-my-dsh: workspace tree move dictionaries',
+      )
+      const translate = ctx.locale.bind(WORKSPACE_TREE_NS)
+      ctx.effect(
+        () => installWorkspaceTreeDrag(ctx, translate),
+        'oh-my-dsh: workspace tree drag target',
+      )
+    }
+
+    /**
+     * 全页面只装一套拖动监听与一个浮层；所有交互都在这里。
+     * @param ctx 已激活的客户端上下文。
+     * @param tr 本功能字典。
+     */
+    function installWorkspaceTreeDrag(ctx, tr) {
+      if (typeof document === 'undefined' || document.body === undefined
+        || typeof document.body.appendChild !== 'function' || typeof document.createElement !== 'function') {
+        return () => {}
+      }
+      let disposed = false
+      let createRoot
+      try {
+        const client = require('react-dom/client')
+        if (typeof client?.createRoot === 'function') createRoot = client.createRoot
+      } catch {
+        // 旧模块表没有这个入口时退回 ReactDOM.createRoot（测试替身也走这里）。
+      }
+      if (createRoot === undefined) createRoot = ReactDOM.createRoot
+      if (typeof createRoot !== 'function') return () => {}
+
+      let view = null
+      let setView = () => {}
+      let drag = null
+      let targetRow = null
+      let disposedRoot = null
+
+      function show(next) {
+        if (disposed) return
+        view = next
+        setView(next)
+      }
+      function clearTarget() {
+        if (targetRow !== null) {
+          targetRow.classList.remove('omd-wtTarget')
+          targetRow = null
+        }
+      }
+      function highlight(row) {
+        if (targetRow === row) return
+        clearTarget()
+        targetRow = row
+        row.classList.add('omd-wtTarget')
+      }
+      function clearDrag() {
+        drag = null
+        clearTarget()
+      }
+
+      function workspaceItems() {
+        const service = ctx.get?.('workspaces')
+        const items = service?.list?.getSnapshot?.()?.items
+        return Array.isArray(items) ? items : []
+      }
+      function itemOf(id) {
+        return workspaceItems().find(item => item.workspaceId === id)
+      }
+      function enabledNow() {
+        const form = configFormOf(ctx)
+        return sectionEnabled(form, 'workspaceTreeMove')
+      }
+
+      /**
+       * 落点分为：同树重排（交给 DSH，不管）、跨树可迁移、以及无效的阻塞。
+       * 返回 null 表示指针不在任何工作区树上。
+       */
+      function candidateFor(source, eventTarget) {
+        const row = workspaceRowAt(eventTarget)
+        if (row === null) return null
+        const targetId = workspaceIdOfRow(row)
+        if (targetId === undefined || targetId === source.id) return { kind: 'ignore' }
+        const items = workspaceItems()
+        const target = items.find(item => item.workspaceId === targetId)
+        if (target === undefined || target.path === undefined) return null
+        const parents = workspaceParentMap(items)
+        if (parents.get(targetId) === parents.get(source.id)) return { kind: 'ignore' }
+        if (treeIsInside(target.path, source.path)) {
+          return { kind: 'blocked', code: 'target-inside-source', title: source.title, targetTitle: target.title, targetId, row }
+        }
+        const toPath = treeChildPath(target.path, treeBaseName(source.path))
+        if (treeSamePath(toPath, source.path)) return { kind: 'ignore' }
+        return {
+          kind: 'nest', targetId, row, toPath,
+          title: source.title, targetTitle: target.title ?? target.workspaceId,
+        }
+      }
+
+      function rememberDrag(event) {
+        if (!enabledNow()) return
+        const target = event.target
+        const row = target?.closest?.('[data-row-key]')
+        const key = row?.getAttribute?.('data-row-key') ?? ''
+        if (!key.startsWith('workspace:')) {
+          drag = null
+          return
+        }
+        const id = key.slice('workspace:'.length)
+        const item = itemOf(id)
+        if (item === undefined || item.path === undefined) {
+          drag = null
+          return
+        }
+        clearTarget()
+        drag = { id, title: item.title ?? item.workspaceId, path: item.path, armed: null }
+      }
+
+      function onDragStart(event) {
+        if (disposed) return
+        rememberDrag(event)
+      }
+
+      function onDragOver(event) {
+        if (disposed || drag === null) return
+        if (!enabledNow()) {
+          clearDrag()
+          if (view?.kind === 'hint') show(null)
+          return
+        }
+        const candidate = candidateFor(drag, event.target)
+        if (candidate === null) {
+          drag.armed = null
+          clearTarget()
+          if (view?.kind === 'hint') show(null)
+          return
+        }
+        if (candidate.kind === 'ignore') {
+          // 同父级的工作区重排是 DSH 原生能力，不能抢它的 dragover。
+          drag.armed = null
+          clearTarget()
+          if (view?.kind === 'hint') show(null)
+          return
+        }
+        event.preventDefault()
+        event.stopPropagation()
+        try {
+          if (event.dataTransfer !== null && event.dataTransfer !== undefined) event.dataTransfer.dropEffect = 'move'
+        } catch {
+          // 某些测试替身的 dataTransfer 是只读对象；不写它也能走。
+        }
+        if (candidate.kind === 'blocked') {
+          drag.armed = candidate
+          highlight(candidate.row)
+          show({ kind: 'hint', tone: 'warn', text: format(tr('hint.inside'), { title: candidate.title }) })
+          return
+        }
+        drag.armed = candidate
+        highlight(candidate.row)
+        show({
+          kind: 'hint', tone: 'info',
+          text: format(tr('hint.move'), { title: candidate.title, target: candidate.targetTitle }),
+        })
+      }
+
+      function onDrop(event) {
+        if (disposed || drag === null || drag.armed === null) return
+        const candidate = drag.armed
+        event.preventDefault()
+        event.stopPropagation()
+        const source = drag
+        clearDrag()
+        if (view?.kind === 'hint') show(null)
+        if (candidate.kind === 'blocked') {
+          show({ kind: 'failed', code: candidate.code, detail: { title: candidate.title, targetTitle: candidate.targetTitle } })
+          return
+        }
+        openPreview(source.id, candidate.targetId, source.title, candidate.targetTitle)
+      }
+
+      function onDragEnd(event) {
+        if (disposed) return
+        if (!enabledNow()) {
+          clearDrag()
+          if (view?.kind === 'hint') show(null)
+          return
+        }
+        if (drag !== null && drag.armed !== null) {
+          const source = drag
+          const candidate = drag.armed
+          clearDrag()
+          if (view?.kind === 'hint') show(null)
+          if (event.dataTransfer?.dropEffect !== 'none') {
+            if (candidate.kind === 'blocked') {
+              show({ kind: 'failed', code: candidate.code, detail: { title: candidate.title, targetTitle: candidate.targetTitle } })
+            } else {
+              openPreview(source.id, candidate.targetId, source.title, candidate.targetTitle)
+            }
+          }
+          return
+        }
+        if (drag !== null) clearDrag()
+        if (view?.kind === 'hint') show(null)
+      }
+
+      /** 调用 Remote 前把指针提示收起，换成检查中的对话框。 */
+      function openPreview(workspaceId, targetWorkspaceId, title, targetTitle) {
+        show({ kind: 'checking', detail: { title, targetTitle } })
+        const service = ctx.remote?.ohMyDsh
+        if (typeof service?.previewWorkspaceTreeMove !== 'function') {
+          show({ kind: 'failed', code: 'unavailable', detail: { title, targetTitle } })
+          return
+        }
+        let request
+        try {
+          request = service.previewWorkspaceTreeMove({ workspaceId, targetWorkspaceId })
+        } catch (error) {
+          show({ kind: 'failed', code: 'io', message: String(error?.message ?? error), detail: { title, targetTitle } })
+          return
+        }
+        Promise.resolve(request).then(outcome => {
+          if (disposed) return
+          if (outcome?.ok === false) {
+            show({ kind: 'failed', code: outcome.error?.code ?? 'io', message: String(outcome.error?.message ?? outcome.error ?? ''), detail: { title, targetTitle } })
+            return
+          }
+          const result = outcome?.ok === true && outcome.value !== undefined ? outcome.value : outcome
+          if (result?.ok === false) {
+            show({ kind: 'failed', code: result.code ?? 'io', message: result.message ?? '', data: result })
+            return
+          }
+          show({ kind: 'preview', data: result, workspaceId, targetWorkspaceId })
+        }, error => {
+          if (disposed) return
+          show({ kind: 'failed', code: 'io', message: String(error?.message ?? error), detail: { title, targetTitle } })
+        })
+      }
+
+      function applyPreview(workspaceId, targetWorkspaceId) {
+        show({ kind: 'moving', data: view?.data })
+        const service = ctx.remote?.ohMyDsh
+        if (typeof service?.moveWorkspaceTree !== 'function') {
+          show({ kind: 'failed', code: 'unavailable', data: view?.data })
+          return
+        }
+        let request
+        try {
+          request = service.moveWorkspaceTree({ workspaceId, targetWorkspaceId })
+        } catch (error) {
+          show({ kind: 'failed', code: 'io', message: String(error?.message ?? error), data: view?.data })
+          return
+        }
+        Promise.resolve(request).then(outcome => {
+          if (disposed) return
+          if (outcome?.ok === false) {
+            show({ kind: 'failed', code: outcome.error?.code ?? 'io', message: String(outcome.error?.message ?? outcome.error ?? ''), data: view?.data })
+            return
+          }
+          const result = outcome?.ok === true && outcome.value !== undefined ? outcome.value : outcome
+          if (result?.ok === false) {
+            show({ kind: 'failed', code: result.code ?? 'io', message: result.message ?? '', data: result })
+            return
+          }
+          show({ kind: 'success', data: result })
+        }, error => {
+          if (disposed) return
+          show({ kind: 'failed', code: 'io', message: String(error?.message ?? error), data: view?.data })
+        })
+      }
+
+      function failureText(code, message) {
+        const key = `code.${code ?? 'io'}`
+        const text = tr(key)
+        if (text !== key) return format(text, { message: message ?? '' })
+        return format(tr('code.io'), { message: message ?? code ?? '' })
+      }
+
+      function harnessCounts(harness) {
+        const parts = []
+        if (harness.sessions > 0) parts.push(format(tr('count.sessions'), { n: harness.sessions }))
+        if (harness.settings > 0) parts.push(format(tr('count.settings'), { n: harness.settings }))
+        if (harness.files > 0) parts.push(format(tr('count.files'), { n: harness.files }))
+        if (harness.directories > 0) parts.push(format(tr('count.directories'), { n: harness.directories }))
+        return parts.length === 0 ? tr('count.skip') : parts.join(' · ')
+      }
+      function harnessName(harness) {
+        const key = `harness.${harness.id}`
+        const name = tr(key)
+        return name === key ? (harness.name ?? harness.id) : name
+      }
+      function dialogShell(title, children) {
+        return h('div', {
+          className: 'omd-wtBackdrop',
+          onMouseDown: event => {
+            if (event.target === event.currentTarget) show(null)
+          },
+        }, h('div', {
+          className: 'omd-wtDialog',
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-label': title,
+          'data-omd-workspace-tree-dialog': '',
+        }, title === null ? null : h('h3', { className: 'omd-wtTitle' }, title), children))
+      }
+      function pathBlock(path) {
+        return h('code', { className: 'omd-wtPath' }, path)
+      }
+      function runningLine(item) {
+        return h('li', { className: 'omd-wtItem', key: `${item.id}:${item.pid}` },
+          h('span', { className: 'omd-wtItemName' }, harnessName(item)),
+          h('span', { className: 'omd-wtItemText' }, format(tr('dialog.runningLine'), { name: harnessName(item), pid: item.pid })))
+      }
+      function harnessRows(harnesses) {
+        const rows = (Array.isArray(harnesses) ? harnesses : []).filter(item => item.id === 'dsh' || item.exists !== false)
+        if (rows.length === 0) return h('p', { className: 'omd-wtMeta' }, tr('harness.none'))
+        return h('ul', { className: 'omd-wtList' }, rows.map(item => h('li', {
+          className: 'omd-wtItem',
+          key: item.id,
+          'data-running': item.running === true ? 'true' : 'false',
+        },
+          h('span', { className: 'omd-wtItemName' }, harnessName(item)),
+          h('span', { className: 'omd-wtItemText' }, harnessCounts(item)))))
+      }
+
+      function renderDialog(current) {
+        if (current === null || current === undefined || current.kind === 'hint') return null
+        const data = current.data ?? {}
+        const detail = current.detail ?? {}
+        if (current.kind === 'checking') {
+          const title = format(tr('dialog.title'), { title: detail.title ?? '', target: detail.targetTitle ?? '' })
+          return dialogShell(title, h('p', { className: 'omd-wtText' }, tr('dialog.checking')))
+        }
+        if (current.kind === 'failed') {
+          const running = data.running ?? []
+          const sourceId = data.workspaceId ?? current.workspaceId
+          const targetId = data.targetWorkspaceId ?? current.targetWorkspaceId
+          const sourceTitle = data.title ?? detail.title ?? ''
+          const targetTitle = data.targetTitle ?? detail.targetTitle ?? ''
+          return dialogShell(
+            current.code === 'harness-running' ? tr('dialog.runningTitle') : tr('dialog.failedTitle'),
+            h(React.Fragment, null,
+            h('p', { className: 'omd-wtError', role: 'alert' }, failureText(current.code, current.message)),
+            data.fromPath !== undefined ? pathBlock(data.fromPath) : null,
+            data.toPath !== undefined ? pathBlock(data.toPath) : null,
+            running.length > 0 ? h('p', { className: 'omd-wtText' }, tr('dialog.runningHint')) : null,
+            running.length > 0 ? h('ul', { className: 'omd-wtList' }, running.map(runningLine)) : null,
+            running.length > 0 && current.code === 'harness-running'
+              ? h('p', { className: 'omd-wtMeta' }, tr('dialog.closeRunning'))
+              : null,
+            h('div', { className: 'omd-wtActions' },
+              running.length > 0 && sourceId !== undefined && targetId !== undefined
+                ? h('button', { className: 'omd-btn', type: 'button', onClick: () => openPreview(sourceId, targetId, sourceTitle, targetTitle) }, tr('dialog.recheck'))
+                : null,
+              h('button', { className: 'omd-btn', type: 'button', onClick: () => show(null) }, tr('dialog.close')))))
+        }
+        if (current.kind === 'preview') {
+          const title = format(tr('dialog.title'), { title: data.title ?? detail.title ?? '', target: data.targetTitle ?? detail.targetTitle ?? '' })
+          const running = Array.isArray(data.running) ? data.running : []
+          return dialogShell(title, h(React.Fragment, null,
+            h('p', { className: 'omd-wtText' }, tr('dialog.paths')),
+            data.fromPath !== undefined ? pathBlock(data.fromPath) : null,
+            data.toPath !== undefined ? pathBlock(data.toPath) : null,
+            h('p', { className: 'omd-wtMeta' }, format(tr('dialog.detail'), { n: data.workspaces?.length ?? 0, sessions: data.sessionCount ?? 0 })),
+            h('div', { className: 'omd-wtMeta' }, tr('dialog.harnesses')),
+            harnessRows(data.harnesses),
+            data.runningChecked === false
+              ? h('p', { className: 'omd-wtWarn' }, format(tr('dialog.unchecked'), { reason: data.runningReason ?? 'unknown' }))
+              : null,
+            h('p', { className: 'omd-wtMeta' }, tr('dialog.warning')),
+            h('div', { className: 'omd-wtActions' },
+              h('button', { className: 'omd-btn', type: 'button', onClick: () => show(null) }, tr('dialog.cancel')),
+              h('button', {
+                className: 'omd-btn omd-btnPrimary',
+                type: 'button',
+                onClick: () => applyPreview(current.workspaceId, current.targetWorkspaceId),
+              }, tr('dialog.confirm')))))
+        }
+        if (current.kind === 'moving') {
+          return dialogShell(tr('dialog.moving'), h('p', { className: 'omd-wtText' }, tr('dialog.checking')))
+        }
+        if (current.kind === 'success') {
+          return dialogShell(tr('dialog.successTitle'), h(React.Fragment, null,
+            data.toPath !== undefined ? pathBlock(data.toPath) : null,
+            h('p', { className: 'omd-wtOk' }, format(tr('dialog.successMoved'), { n: data.movedTotal ?? data.moved?.length ?? 0 })),
+            data.skipped?.length > 0 ? h('p', { className: 'omd-wtMeta' }, format(tr('dialog.skipped'), { n: data.skipped.length })) : null,
+            data.backupDir !== undefined ? h('p', { className: 'omd-wtMeta' }, `${tr('dialog.successBackup')} ${data.backupDir}`) : null,
+            data.reindexed === false ? h('p', { className: 'omd-wtWarn' }, tr('dialog.successRestart')) : null,
+            h('p', { className: 'omd-wtMeta' }, tr('dialog.successHarness')),
+            h('div', { className: 'omd-wtActions' },
+              h('button', { className: 'omd-btn omd-btnPrimary', type: 'button', onClick: () => show(null) }, tr('dialog.done')))))
+        }
+        return null
+      }
+
+      function Overlay() {
+        const [local, setLocal] = React.useState(view)
+        setView = setLocal
+        React.useEffect(() => {
+          setLocal(view)
+        }, [])
+        return h(React.Fragment, null,
+          renderDialog(local),
+          local?.kind === 'hint'
+            ? h('div', { className: 'omd-wtHint', role: 'status', 'data-tone': local.tone ?? 'info' },
+              h('span', { className: 'omd-wtHintText' }, local.text))
+            : null)
+      }
+
+      const host = document.createElement('div')
+      host.className = 'omd-wtOverlayRoot'
+      if (typeof host.setAttribute === 'function') host.setAttribute('data-oh-my-dsh-workspace-tree', '')
+      document.body.appendChild(host)
+      const root = createRoot(host)
+      root.render(h(Overlay))
+      disposedRoot = root
+
+      document.addEventListener('dragstart', onDragStart, true)
+      document.addEventListener('dragover', onDragOver, true)
+      document.addEventListener('drop', onDrop, true)
+      window.addEventListener('dragend', onDragEnd, true)
+      const onKeyDown = event => {
+        if (event.key !== 'Escape' || view === null) return
+        if (view.kind !== 'hint') show(null)
+      }
+      document.addEventListener('keydown', onKeyDown, true)
+
+      return () => {
+        disposed = true
+        document.removeEventListener('dragstart', onDragStart, true)
+        document.removeEventListener('dragover', onDragOver, true)
+        document.removeEventListener('drop', onDrop, true)
+        window.removeEventListener('dragend', onDragEnd, true)
+        document.removeEventListener('keydown', onKeyDown, true)
+        clearTarget()
+        try {
+          disposedRoot?.unmount()
+        } catch {
+          // 宿主拆根时可能已经卸载过，避免清理阶段再抛一次。
+        }
+        host.remove()
+      }
+    }
+    //#endregion
+
     //#region 工作区状态
     /**
      * 侧栏工作区行的聚合状态点。
@@ -3713,6 +4537,9 @@ window.__ModuleLoader__.load({
       workspaceStatusTitle: '工作区状态',
       workspaceStatusDescription: '侧栏的工作区行在标题后面显示一个聚合状态点，汇总这个工作区和它嵌套子工作区里的会话状态：等待用户处理、失败、运行中、未读完成。点状态点会打开其中最需要关注的会话；悬停可看各状态的会话数。',
       workspaceStatusOff: '已关闭工作区状态。侧栏工作区行不再显示聚合状态点，已有会话不受影响。',
+      workspaceTreeTitle: '工作区树迁移',
+      workspaceTreeDescription: '把一个工作区拖到另一个工作区树时，确认后把项目文件夹迁到目标目录下，并同步 DSH、Codex、Claude Code 的路径设置与会话记录。第三方 Harness 正在使用这个工作区时，会先提示关闭再允许迁移。',
+      workspaceTreeOff: '已关闭工作区树迁移。侧栏工作区行仍可在同层重排，拖到别的树不会提示迁移。',
       on: '已开启',
       off: '已关闭',
       saveFailed: '保存失败：{error}',
@@ -3730,6 +4557,9 @@ window.__ModuleLoader__.load({
       workspaceStatusTitle: 'Workspace status',
       workspaceStatusDescription: 'Sidebar workspace rows show an aggregate status dot after the title, combining sessions in the workspace and in its nested child workspaces: waiting for you, failed, running, and unread completions. Click the dot to open the session that needs attention most; hover to see counts for each state.',
       workspaceStatusOff: 'Workspace status is off. Sidebar workspace rows show no aggregate status dot; existing conversations are unaffected.',
+      workspaceTreeTitle: 'Workspace tree migration',
+      workspaceTreeDescription: 'Drag a workspace onto another workspace tree. After confirmation its project folder moves under the target directory, and DSH, Codex and Claude Code path settings and conversation records follow it. A third-party harness using the workspace is detected first and must be closed before migration.',
+      workspaceTreeOff: 'Workspace tree migration is off. Workspace rows can still be reordered among siblings, but dropping one onto another tree does nothing.',
       on: 'On',
       off: 'Off',
       saveFailed: 'Could not save ({error})',
@@ -3766,6 +4596,7 @@ window.__ModuleLoader__.load({
       const workspaceOn = useSectionEnabled(form, 'workspaceMove')
       const dragOn = useSectionEnabled(form, 'dragReference')
       const workspaceStatusOn = useSectionEnabled(form, 'workspaceStatus')
+      const workspaceTreeOn = useSectionEnabled(form, 'workspaceTreeMove')
       const [pending, setPending] = React.useState(null)
       const [failure, setFailure] = React.useState(null)
 
@@ -3824,6 +4655,17 @@ window.__ModuleLoader__.load({
           notWritable: t('readOnly'),
           saveFailed: error => format(t('saveFailed'), { error }),
           body: h(workspace.Settings, { t: workspace.t }),
+        },
+        {
+          key: 'workspaceTreeMove',
+          on: workspaceTreeOn,
+          title: t('workspaceTreeTitle'),
+          offHint: t('workspaceTreeOff'),
+          labelOn: t('on'),
+          labelOff: t('off'),
+          notWritable: t('readOnly'),
+          saveFailed: error => format(t('saveFailed'), { error }),
+          body: h('p', { className: 'omd-setIntro' }, t('workspaceTreeDescription')),
         },
         {
           key: 'sessionCreation',
@@ -3913,6 +4755,7 @@ window.__ModuleLoader__.load({
       const candidates = registerCandidates(ctx)
       const workspace = registerWorkspace(ctx)
       const dragReference = registerDragReference(ctx)
+      registerWorkspaceTreeMove(ctx)
       // 工作区状态点要等会话状态表与工作区服务就绪；精简 profile 缺服务时只是不显示，
       // 不把其它功能一起卡住。子上下文随本插件卸载一起释放。
       ctx.inject(

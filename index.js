@@ -9,6 +9,8 @@ import * as workspaceStatusSection from './lib/workspace-status/config.js'
 import * as workspaceMoveSection from './lib/workspace-move/config.js'
 import { createWorkspaceMove } from './lib/workspace-move/index.js'
 import { registerRelocateTool } from './lib/workspace-move/tool.js'
+import * as workspaceTreeMoveSection from './lib/workspace-tree-move/config.js'
+import { createWorkspaceTreeMove } from './lib/workspace-tree-move/index.js'
 import { registerService } from './lib/service.js'
 
 const [{ default: Schema }] = await Promise.all([importShipped('@deepseek-ai/schemastery')])
@@ -25,6 +27,7 @@ export const Config = Schema.object({
   dragReference: dragReferenceSection.Config,
   workspaceStatus: workspaceStatusSection.Config,
   workspaceMove: workspaceMoveSection.Config,
+  workspaceTreeMove: workspaceTreeMoveSection.Config,
 })
 
 /**
@@ -39,7 +42,10 @@ export function apply(ctx, config) {
 
   peakValley.apply(ctx, sections.peakValley)
   const workspaceMove = createWorkspaceMove(ctx, config?.workspaceMove ?? {})
-  registerService(ctx, { candidates: sections.candidates, workspaceMove })
+  // 两个方向共用同一个 DSH 迁移内核，但开关互不牵连：关掉设置页的「工作区
+  // 目录」只影响那一页与 relocate_workspace，拖动树迁移照常可用。
+  const workspaceTreeMove = createWorkspaceTreeMove(ctx, config?.workspaceTreeMove ?? {}, { workspaceMove })
+  registerService(ctx, { candidates: sections.candidates, workspaceMove, workspaceTreeMove })
   sessionCreation.apply(ctx, config?.sessionCreation)
   sessionMessaging.apply(ctx, config?.sessionMessaging)
   // 目录迁移需要工作区注册表与可写的域表；精简 profile 缺这些服务时不挂工具，页面照常可选。
