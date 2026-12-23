@@ -1,5 +1,5 @@
 /**
- * 工作区树迁移的门禁测试。
+ * 工作区文件夹迁移的门禁测试。
  *
  * 这个功能把用户唯一一份项目目录移动到另一个工作区之下，还要同时改 DSH 的
  * 会话日志、工作区记录、Codex 与 Claude Code 的路径设置。测试宁可铺一套真实
@@ -50,9 +50,10 @@ async function fixture(t, { workspaceEnabled = false } = {}) {
   const sourcePath = join(base, 'src', 'alpha')
   const childPath = join(sourcePath, 'packages', 'beta')
   const targetPath = join(base, 'dst', 'gamma')
+  const renamedPath = join(base, 'renamed', 'alpha-renamed')
   await Promise.all([
     mkdir(sessionsRoot, { recursive: true }), mkdir(home, { recursive: true }),
-    mkdir(childPath, { recursive: true }), mkdir(targetPath, { recursive: true }),
+    mkdir(childPath, { recursive: true }), mkdir(targetPath, { recursive: true }), mkdir(dirname(renamedPath), { recursive: true }),
   ])
   await writeFile(join(sourcePath, 'README.md'), 'alpha')
   await writeFile(join(childPath, 'child.txt'), 'beta')
@@ -163,7 +164,7 @@ async function fixture(t, { workspaceEnabled = false } = {}) {
   }
   const tree = createWorkspaceTreeMove(ctx, { enabled: { get: () => true } }, options)
   return {
-    base, sessionsRoot, home, sourcePath, childPath, deepPath, targetPath, toPath, childToPath,
+    base, sessionsRoot, home, sourcePath, childPath, deepPath, targetPath, renamedPath, toPath, childToPath,
     records, entities, registry, live, tree, workspaceMove, options, ctx,
     codexRoot, codexConfig, codexGlobals, claudeRoot, claudeProjectDir, unrelatedPath, unrelatedDir,
     setRunning(next) { running = next },
@@ -474,6 +475,64 @@ test('工作区树迁移成功：文件夹、DSH 记录/日志、Codex 与 Claud
 
   // 备份保留有原文件。
   assert.equal(await exists(join(report.backupDir, 'harness-files', 'files')), true)
+})
+
+test('移动到目标文件夹：可改父目录与名字，目标由完整路径决定，不要求登记目标工作区', async (t) => {
+  const f = await fixture(t)
+  const expectedTo = f.renamedPath
+  const expectedChild = join(expectedTo, 'packages', 'beta')
+  const expectedDeep = join(expectedChild, 'tools', 'deep')
+
+  const preview = await f.tree.preview({ workspaceId: 'ws-src', targetPath: expectedTo })
+  assert.equal(preview.ok, true)
+  assert.equal(preview.mode, 'path')
+  assert.equal(preview.targetWorkspaceId, undefined)
+  assert.equal(preview.targetTitle, 'alpha-renamed')
+  assert.equal(preview.targetPath, expectedTo)
+  assert.equal(preview.fromPath, f.sourcePath)
+  assert.equal(preview.toPath, expectedTo)
+  assert.deepEqual(preview.workspaces.map(item => [item.id, item.toPath]), [
+    ['ws-src', expectedTo], ['ws-child', expectedChild],
+  ])
+  assert.equal(preview.sessionCount, 3, '深层未登记项目的会话也算进预览')
+  assert.equal(await exists(f.sourcePath), true, '预览不搬目录')
+
+  // 校验：同一路径、已有目标、放进自己的子目录、缺父目录、相对路径都不能开始。
+  assert.equal((await f.tree.preview({ workspaceId: 'ws-src', targetPath: f.sourcePath })).code, 'target-same')
+  const taken = join(dirname(f.sourcePath), 'taken')
+  await mkdir(taken)
+  assert.equal((await f.tree.preview({ workspaceId: 'ws-src', targetPath: taken })).code, 'target-exists')
+  assert.equal((await f.tree.preview({ workspaceId: 'ws-src', targetPath: join(f.sourcePath, 'inside') })).code, 'target-inside-source')
+  assert.equal((await f.tree.preview({ workspaceId: 'ws-src', targetPath: join(f.base, 'missing', 'x') })).code, 'target-missing')
+  assert.equal((await f.tree.preview({ workspaceId: 'ws-src', targetPath: 'relative/x' })).code, 'target-relative')
+  assert.equal((await f.tree.preview({ workspaceId: 'ws-src', targetPath: expectedTo, targetWorkspaceId: 'ws-dst' })).code, 'invalid-request')
+
+  const report = await f.tree.move({ workspaceId: 'ws-src', targetPath: expectedTo })
+  assert.equal(report.ok, true)
+  assert.equal(report.mode, 'path')
+  assert.equal(report.targetWorkspaceId, undefined)
+  assert.equal(report.targetTitle, 'alpha-renamed')
+  assert.equal(report.targetPath, expectedTo)
+  assert.equal(report.toPath, expectedTo)
+  assert.equal(report.movedTotal, 3)
+  assert.equal(report.reindexed, false)
+  assert.equal(await exists(f.sourcePath), false)
+  assert.equal(await exists(expectedTo), true)
+  assert.equal(f.entities.get('ws-src').record.path, expectedTo)
+  assert.equal(f.entities.get('ws-child').record.path, expectedChild)
+  assert.equal(await exists(projectDir(f.sessionsRoot, f.deepPath)), false)
+  const deep = await import('../lib/workspace-move/core.js')
+    .then(m => m.collectProjectSessions(f.sessionsRoot, expectedDeep))
+  assert.deepEqual(deep.sessions.map(session => session.id), ['session-deep'])
+  assert.equal(deep.sessions[0].header.cwd, expectedDeep)
+  const codexConfig = await readFile(join(f.codexRoot, 'config.toml'), 'utf8')
+  assert.ok(!codexConfig.includes(f.sourcePath))
+  assert.match(codexConfig, /alpha-renamed/)
+  const claude = JSON.parse(await readFile(join(f.home, '.claude.json'), 'utf8'))
+  assert.deepEqual(Object.keys(claude.projects).sort(), [expectedTo, expectedChild].sort())
+  // 目标工作区没有被误当成挂载点。
+  assert.equal(await exists(f.targetPath), true)
+  assert.equal(f.entities.get('ws-dst').record.path, f.targetPath)
 })
 
 test('工作区树迁移中段失败：文件夹搬回、已迁的 DSH 记录反向迁、外部文件回滚', async (t) => {

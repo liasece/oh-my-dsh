@@ -188,6 +188,14 @@ window.__ModuleLoader__.load({
       },
       required: ['workspaceId', 'targetWorkspaceId'],
     }
+    const FOLDER_MOVE_REQUEST_JSON = {
+      type: 'object',
+      properties: {
+        workspaceId: { type: 'string', description: '要移动的工作区。' },
+        targetPath: { type: 'string', description: '目标文件夹的完整绝对路径，最后一段可以改名。' },
+      },
+      required: ['workspaceId', 'targetPath'],
+    }
     const TREE_WORKSPACE_JSON = {
       type: 'object',
       properties: {
@@ -233,6 +241,8 @@ window.__ModuleLoader__.load({
         title: { type: 'string' },
         targetWorkspaceId: { type: 'string' },
         targetTitle: { type: 'string' },
+        mode: { type: 'string', description: 'tree 表示拖到另一棵树，path 表示指定目标文件夹。' },
+        targetPath: { type: 'string', description: '指定目标文件夹时的完整新路径。' },
         fromPath: { type: 'string' },
         toPath: { type: 'string' },
         workspaces: { type: 'array', items: TREE_WORKSPACE_JSON },
@@ -269,6 +279,7 @@ window.__ModuleLoader__.load({
     let candidatesRequest, strictCandidatesRequest, candidatesResult
     let workspacesResult, moveRequest, strictMoveRequest, moveResult
     let treeMoveRequest, strictTreeMoveRequest, treePreviewResult, treeMoveResult
+    let folderMoveRequest, strictFolderMoveRequest, folderPreviewResult, folderMoveResult
     const treeWorkspace = z.object({
       id: z.string(), title: z.string(), fromPath: z.string(), toPath: z.string(), sessionCount: z.number(),
     })
@@ -285,6 +296,8 @@ window.__ModuleLoader__.load({
       title: z.string().optional(),
       targetWorkspaceId: z.string().optional(),
       targetTitle: z.string().optional(),
+      mode: z.string().optional(),
+      targetPath: z.string().optional(),
       fromPath: z.string().optional(),
       toPath: z.string().optional(),
       workspaces: z.array(treeWorkspace).optional(),
@@ -449,6 +462,72 @@ window.__ModuleLoader__.load({
             mode: 'strict',
             typeSymbol: `${PACKAGE}#ohMyDsh/moveWorkspaceTree:result`,
             create: () => (treeMoveResult ??= z.object({
+              ...treePreviewFields,
+              movedTotal: z.number().optional(),
+              moved: z.array(z.string()).optional(),
+              skipped: z.array(z.object({ id: z.string(), reason: z.string() })).optional(),
+              bytes: z.number().optional(),
+              backupDir: z.string().optional(),
+              reindexed: z.boolean().optional(),
+            })),
+            description: '迁移报告；ok 为 false 时带原因码，已做的写入会回滚。',
+            jsonSchema: TREE_MOVE_RESULT_JSON,
+          },
+        },
+        'ohMyDsh/previewWorkspaceFolderMove': {
+          service: 'ohMyDsh',
+          description: '预览把一个工作区移动到指定目标文件夹后的目录、Harness 与 DSH 会话迁移计划。',
+          invocation: { kind: 'direct' },
+          parameters: [{
+            name: 'request',
+            description: '源工作区与完整目标路径。',
+            source: 'json',
+            codec: {
+              mode: 'strict',
+              typeSymbol: `${PACKAGE}/types#WorkspaceFolderMoveRequest`,
+              create: () => (folderMoveRequest ??= z.object({ workspaceId: z.string(), targetPath: z.string() })),
+              jsonSchema: { ...FOLDER_MOVE_REQUEST_JSON, additionalProperties: true },
+            },
+            strictCodec: {
+              mode: 'strict',
+              typeSymbol: `${PACKAGE}/types#WorkspaceFolderMoveRequest`,
+              create: () => (strictFolderMoveRequest ??= z.strictObject({ workspaceId: z.string(), targetPath: z.string() })),
+              jsonSchema: { ...FOLDER_MOVE_REQUEST_JSON, additionalProperties: false },
+            },
+          }],
+          result: {
+            mode: 'strict',
+            typeSymbol: `${PACKAGE}#ohMyDsh/previewWorkspaceFolderMove:result`,
+            create: () => (folderPreviewResult ??= z.object(treePreviewFields)),
+            description: '迁移预览；ok 为 false 时带原因码、受影响记录与正在运行的 Harness。',
+            jsonSchema: TREE_PREVIEW_JSON,
+          },
+        },
+        'ohMyDsh/moveWorkspaceFolder': {
+          service: 'ohMyDsh',
+          description: '把工作区子树移动到指定目标文件夹，并更新 DSH、Codex 与 Claude Code 的路径记录。',
+          invocation: { kind: 'direct' },
+          parameters: [{
+            name: 'request',
+            description: '源工作区与完整目标路径。',
+            source: 'json',
+            codec: {
+              mode: 'strict',
+              typeSymbol: `${PACKAGE}/types#WorkspaceFolderMoveRequest`,
+              create: () => (folderMoveRequest ??= z.object({ workspaceId: z.string(), targetPath: z.string() })),
+              jsonSchema: { ...FOLDER_MOVE_REQUEST_JSON, additionalProperties: true },
+            },
+            strictCodec: {
+              mode: 'strict',
+              typeSymbol: `${PACKAGE}/types#WorkspaceFolderMoveRequest`,
+              create: () => (strictFolderMoveRequest ??= z.strictObject({ workspaceId: z.string(), targetPath: z.string() })),
+              jsonSchema: { ...FOLDER_MOVE_REQUEST_JSON, additionalProperties: false },
+            },
+          }],
+          result: {
+            mode: 'strict',
+            typeSymbol: `${PACKAGE}#ohMyDsh/moveWorkspaceFolder:result`,
+            create: () => (folderMoveResult ??= z.object({
               ...treePreviewFields,
               movedTotal: z.number().optional(),
               moved: z.array(z.string()).optional(),
@@ -899,7 +978,7 @@ window.__ModuleLoader__.load({
 .omd-wsSpinner{box-sizing:border-box;display:inline-block;flex:none;width:14px;height:14px;border:2px solid var(--dsw-alias-label-tertiary);border-top-color:transparent;border-radius:50%;animation:omd-wsSpin 1.5s linear infinite}
 @keyframes omd-wsSpin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion: reduce){.omd-wsSpinner{animation:none}}
-/* 工作区树迁移：拖动时的目标提示、目标行描边，以及确认/错误对话框。 */
+/* 工作区文件夹迁移：拖动提示、菜单表单、确认/错误对话框。 */
 .omd-wtHint{position:fixed;left:50%;bottom:28px;z-index:1200;transform:translateX(-50%);display:flex;align-items:center;gap:8px;max-width:min(720px,calc(100vw - 32px));padding:8px 14px;border:.5px solid var(--dsw-alias-border-l2);border-radius:999px;background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary);box-shadow:0 8px 24px rgba(0,0,0,.16);font-size:13px;line-height:20px;pointer-events:none;white-space:nowrap}
 .omd-wtHint[data-tone="warn"]{color:var(--dsw-alias-state-warn-primary);border-color:var(--dsw-alias-state-warn-primary)}
 .omd-wtHintText{overflow:hidden;text-overflow:ellipsis}
@@ -918,6 +997,11 @@ window.__ModuleLoader__.load({
 .omd-wtWarn{margin:8px 0;color:var(--dsw-alias-state-warn-primary);font-size:12px;line-height:18px}
 .omd-wtError{margin:8px 0;color:var(--dsw-alias-state-error-primary);font-size:12px;line-height:18px}
 .omd-wtOk{margin:8px 0;color:var(--dsw-alias-state-success-primary);font-size:13px;line-height:20px}
+.omd-wtField{display:flex;flex-direction:column;gap:4px;margin:10px 0}
+.omd-wtLabel{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}
+.omd-wtFieldLine{display:flex;gap:8px;align-items:center}
+.omd-wtInput{box-sizing:border-box;flex:1;min-width:0;height:32px;padding:0 10px;border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px}
+.omd-wtInput:focus{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-1px}
 .omd-wtActions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
 .omd-wtMeta{margin:0 0 4px;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}
 `
@@ -3410,7 +3494,7 @@ window.__ModuleLoader__.load({
     }
     //#endregion
 
-    //#region 工作区树迁移
+    //#region 工作区文件夹迁移
     /**
      * 把侧栏的工作区行拖到另一个工作区树上。
      *
@@ -3421,10 +3505,23 @@ window.__ModuleLoader__.load({
      */
     const WORKSPACE_TREE_NS = 'oh-my-dsh.workspace-tree'
     const workspaceTreeZh = {
+      'menu.moveFolder': '移动到目标文件夹…',
       'hint.move': '松手后确认把「{title}」迁到「{target}」目录下',
       'hint.inside': '不能把「{title}」移进它自己的子目录',
       'dialog.checking': '正在检查路径和运行中的 Harness…',
       'dialog.title': '迁移「{title}」到「{target}」目录下？',
+      'dialog.folderTitle': '移动「{title}」到目标文件夹',
+      'dialog.folderHint': '改「文件夹名称」就是重命名；换一个父文件夹就是移动。目标路径必须尚不存在。',
+      'dialog.currentPath': '当前路径',
+      'dialog.parentPath': '目标父文件夹',
+      'dialog.folderName': '文件夹名称',
+      'dialog.parentPlaceholder': '例如 /Users/you/src',
+      'dialog.folderNamePlaceholder': '例如 my-project',
+      'dialog.browse': '浏览…',
+      'dialog.pickFailed': '选择文件夹失败：{error}',
+      'dialog.check': '检查并继续',
+      'dialog.folderInvalid': '请填写目标父文件夹和文件夹名称。',
+      'dialog.folderPreviewTitle': '把「{title}」移到这个目标文件夹？',
       'dialog.paths': '项目文件夹会整体移动，旧路径不再保留。下列记录会一起更新：',
       'dialog.warning': '旧会话记录会留在备份目录；任何一步失败都会按原样恢复。',
       'dialog.harnesses': '将同步的 Harness',
@@ -3456,17 +3553,19 @@ window.__ModuleLoader__.load({
       'count.files': '{n} 个文件',
       'count.directories': '{n} 个目录',
       'count.skip': '未发现记录',
-      'code.disabled': '工作区树迁移已在设置里关闭。',
-      'code.unavailable': '当前部署无法迁移工作区树。',
+      'code.disabled': '工作区文件夹迁移已在设置里关闭。',
+      'code.unavailable': '当前部署无法迁移工作区文件夹。',
       'code.unknown-workspace': '找不到这个工作区，可能已经被删除。',
       'code.invalid-request': '缺少工作区参数。',
       'code.invalid-source': '不能迁移这个源目录。',
       'code.source-missing': '源项目目录已经不存在。',
-      'code.target-missing': '目标工作区目录不存在。',
+      'code.target-missing': '目标父目录或目标目录不存在。',
+      'code.target-relative': '目标文件夹必须是绝对路径。',
+      'code.invalid-target': '目标文件夹不是有效的目录名。',
       'code.target-not-directory': '目标路径不是目录。',
-      'code.target-same': '这个工作区已经直接位于目标工作区树中。',
+      'code.target-same': '目标路径就是当前目录，或这个工作区已经位于目标工作区树中。',
       'code.target-inside-source': '不能把工作区移进它自己的子目录。',
-      'code.target-exists': '目标目录下已经有同名项目，先改源目录或目标目录的名字。',
+      'code.target-exists': '目标路径已经存在，请换一个文件夹名称或先移走它。',
       'code.target-owned': '新路径已经属于另一个工作区。',
       'code.target-cross-device': '项目目录与目标不在同一个文件系统，请先把目录放到目标所在磁盘再迁移。',
       'code.live-sessions': '这个工作区树里还有 DSH 会话正在运行，先关掉它们再迁移。',
@@ -3475,10 +3574,23 @@ window.__ModuleLoader__.load({
       'code.io': '迁移失败：{message}',
     }
     const workspaceTreeEn = {
+      'menu.moveFolder': 'Move to target folder…',
       'hint.move': 'Release to migrate “{title}” under “{target}”',
       'hint.inside': '“{title}” cannot move inside its own subdirectory',
       'dialog.checking': 'Checking paths and running harnesses…',
       'dialog.title': 'Migrate “{title}” under “{target}”?',
+      'dialog.folderTitle': 'Move “{title}” to a target folder',
+      'dialog.folderHint': 'Change the folder name to rename it, or choose another parent folder to move it. The target path must not exist yet.',
+      'dialog.currentPath': 'Current path',
+      'dialog.parentPath': 'Target parent folder',
+      'dialog.folderName': 'Folder name',
+      'dialog.parentPlaceholder': 'For example /Users/you/src',
+      'dialog.folderNamePlaceholder': 'For example my-project',
+      'dialog.browse': 'Browse…',
+      'dialog.pickFailed': 'Could not choose a folder: {error}',
+      'dialog.check': 'Check and continue',
+      'dialog.folderInvalid': 'Fill in both the target parent folder and the folder name.',
+      'dialog.folderPreviewTitle': 'Move “{title}” to this target folder?',
       'dialog.paths': 'The project folder moves as a whole and the old path is not kept. These records move with it:',
       'dialog.warning': 'Old conversation records stay in a backup, and any failed step is rolled back.',
       'dialog.harnesses': 'Harnesses to update',
@@ -3510,17 +3622,19 @@ window.__ModuleLoader__.load({
       'count.files': '{n} files',
       'count.directories': '{n} directories',
       'count.skip': 'No records found',
-      'code.disabled': 'Workspace tree migration is off in settings.',
-      'code.unavailable': 'This deployment cannot migrate workspace trees.',
+      'code.disabled': 'Workspace folder moves are off in settings.',
+      'code.unavailable': 'This deployment cannot move workspace folders.',
       'code.unknown-workspace': 'That workspace no longer exists.',
       'code.invalid-request': 'A workspace id is missing.',
       'code.invalid-source': 'This source directory cannot be migrated.',
       'code.source-missing': 'The source project directory no longer exists.',
-      'code.target-missing': 'The target workspace directory does not exist.',
+      'code.target-missing': 'The target parent or target directory does not exist.',
+      'code.target-relative': 'The target folder must be an absolute path.',
+      'code.invalid-target': 'The target folder does not have a valid folder name.',
       'code.target-not-directory': 'The target path is not a directory.',
-      'code.target-same': 'This workspace already sits directly in that workspace tree.',
+      'code.target-same': 'The target path is the current directory, or this workspace already sits directly in that workspace tree.',
       'code.target-inside-source': 'A workspace cannot move inside its own subdirectory.',
-      'code.target-exists': 'The target directory already has an entry with the same name. Rename the source or target directory first.',
+      'code.target-exists': 'The target path already exists. Choose another folder name or move it away first.',
       'code.target-owned': 'The new path already belongs to another workspace.',
       'code.target-cross-device': 'The project folder and the destination are on different filesystems. Move the folder onto the destination disk first.',
       'code.live-sessions': 'DSH conversations are still running in this workspace tree. Close them, then migrate.',
@@ -3529,6 +3643,11 @@ window.__ModuleLoader__.load({
       'code.io': 'Migration failed: {message}',
     }
     const WORKSPACE_TREE_WORKSPACE = '[data-row-key^="workspace:"]'
+
+    /** 工作区文件夹迁移的总开关；菜单入口与拖动入口共用它。 */
+    function workspaceTreeMoveEnabled(ctx) {
+      return sectionEnabled(configFormOf(ctx), 'workspaceTreeMove')
+    }
 
     /** 浏览器侧的路径比较，口径与宿主 `paths.js` 一致。 */
     function treeNormalizePath(path) {
@@ -3560,6 +3679,16 @@ window.__ModuleLoader__.load({
       const trimmed = String(directory).replace(/[\\/]+$/u, '')
       const separator = trimmed.includes('\\') ? '\\' : '/'
       return `${trimmed}${separator}${name}`
+    }
+    /** 取父目录，保留路径原来的分隔符风格；盘符根返回 `C:\`。 */
+    function treeParentPath(path) {
+      const trimmed = String(path).replace(/[\\/]+$/u, '')
+      const separator = trimmed.includes('\\') ? '\\' : '/'
+      const index = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
+      if (index < 0) return trimmed
+      const parent = index === 0 ? '' : trimmed.slice(0, index)
+      if (/^[A-Za-z]:$/u.test(parent)) return `${parent}${separator}`
+      return parent === '' ? separator : parent
     }
 
     /** 从事件目标找到所在工作区树的工作区行；嵌套组优先取最近的那一个。 */
@@ -3597,10 +3726,30 @@ window.__ModuleLoader__.load({
         'oh-my-dsh: workspace tree move dictionaries',
       )
       const translate = ctx.locale.bind(WORKSPACE_TREE_NS)
+      // 菜单在浮层之外，只能通过这个控制器把「选中的工作区」交给同一套对话框。
+      const control = { openFolder: null }
       ctx.effect(
-        () => installWorkspaceTreeDrag(ctx, translate),
+        () => installWorkspaceTreeDrag(ctx, translate, control),
         'oh-my-dsh: workspace tree drag target',
       )
+      ctx.inject(['contextMenus'], menuCtx => {
+        if (typeof menuCtx.contextMenus?.register !== 'function') return
+        menuCtx.effect(() => menuCtx.contextMenus.register({
+          id: 'oh-my-dsh.workspace-folder',
+          target: 'workspace',
+          order: 150,
+          resolve: ({ workspaceId, path, displayTitle }) => {
+            if (!workspaceTreeMoveEnabled(menuCtx)) return []
+            if (typeof workspaceId !== 'string' || workspaceId === '') return []
+            if (typeof path !== 'string' || path === '') return []
+            return [{
+              id: 'move-to-folder',
+              label: translate('menu.moveFolder'),
+              run: () => control.openFolder?.({ workspaceId, path, title: displayTitle ?? workspaceId }),
+            }]
+          },
+        }), 'oh-my-dsh: workspace folder menu')
+      })
     }
 
     /**
@@ -3608,7 +3757,7 @@ window.__ModuleLoader__.load({
      * @param ctx 已激活的客户端上下文。
      * @param tr 本功能字典。
      */
-    function installWorkspaceTreeDrag(ctx, tr) {
+    function installWorkspaceTreeDrag(ctx, tr, control = {}) {
       if (typeof document === 'undefined' || document.body === undefined
         || typeof document.body.appendChild !== 'function' || typeof document.createElement !== 'function') {
         return () => {}
@@ -3660,10 +3809,7 @@ window.__ModuleLoader__.load({
       function itemOf(id) {
         return workspaceItems().find(item => item.workspaceId === id)
       }
-      function enabledNow() {
-        const form = configFormOf(ctx)
-        return sectionEnabled(form, 'workspaceTreeMove')
-      }
+      const enabledNow = () => workspaceTreeMoveEnabled(ctx)
 
       /**
        * 落点分为：同树重排（交给 DSH，不管）、跨树可迁移、以及无效的阻塞。
@@ -3796,49 +3942,63 @@ window.__ModuleLoader__.load({
         if (view?.kind === 'hint') show(null)
       }
 
-      /** 调用 Remote 前把指针提示收起，换成检查中的对话框。 */
-      function openPreview(workspaceId, targetWorkspaceId, title, targetTitle) {
-        show({ kind: 'checking', detail: { title, targetTitle } })
+      /**
+       * 调用 Remote 前把指针提示收起，换成检查中的对话框。
+       *
+       * `targetPath` 有值时走「移动到目标文件夹」：目标由父目录与名字拼成；
+       * 没有时走拖动到另一棵树，目标工作区由宿主决定子目录名。
+       */
+      function openPreview(workspaceId, targetWorkspaceId, title, targetTitle, targetPath) {
+        const exactTarget = typeof targetPath === 'string' && targetPath !== ''
+        const detail = { title, targetTitle: exactTarget ? treeBaseName(targetPath) : targetTitle, targetPath }
+        show({ kind: 'checking', detail })
         const service = ctx.remote?.ohMyDsh
-        if (typeof service?.previewWorkspaceTreeMove !== 'function') {
-          show({ kind: 'failed', code: 'unavailable', detail: { title, targetTitle } })
+        const preview = exactTarget ? service?.previewWorkspaceFolderMove : service?.previewWorkspaceTreeMove
+        if (typeof preview !== 'function') {
+          show({ kind: 'failed', code: 'unavailable', detail })
           return
         }
         let request
         try {
-          request = service.previewWorkspaceTreeMove({ workspaceId, targetWorkspaceId })
+          request = exactTarget
+            ? preview.call(service, { workspaceId, targetPath })
+            : preview.call(service, { workspaceId, targetWorkspaceId })
         } catch (error) {
-          show({ kind: 'failed', code: 'io', message: String(error?.message ?? error), detail: { title, targetTitle } })
+          show({ kind: 'failed', code: 'io', message: String(error?.message ?? error), detail })
           return
         }
         Promise.resolve(request).then(outcome => {
           if (disposed) return
           if (outcome?.ok === false) {
-            show({ kind: 'failed', code: outcome.error?.code ?? 'io', message: String(outcome.error?.message ?? outcome.error ?? ''), detail: { title, targetTitle } })
+            show({ kind: 'failed', code: outcome.error?.code ?? 'io', message: String(outcome.error?.message ?? outcome.error ?? ''), detail })
             return
           }
           const result = outcome?.ok === true && outcome.value !== undefined ? outcome.value : outcome
           if (result?.ok === false) {
-            show({ kind: 'failed', code: result.code ?? 'io', message: result.message ?? '', data: result })
+            show({ kind: 'failed', code: result.code ?? 'io', message: result.message ?? '', data: result, detail })
             return
           }
-          show({ kind: 'preview', data: result, workspaceId, targetWorkspaceId })
+          show({ kind: 'preview', data: result, workspaceId, targetWorkspaceId, targetPath, detail })
         }, error => {
           if (disposed) return
-          show({ kind: 'failed', code: 'io', message: String(error?.message ?? error), detail: { title, targetTitle } })
+          show({ kind: 'failed', code: 'io', message: String(error?.message ?? error), detail })
         })
       }
 
-      function applyPreview(workspaceId, targetWorkspaceId) {
+      function applyPreview(workspaceId, targetWorkspaceId, targetPath) {
         show({ kind: 'moving', data: view?.data })
         const service = ctx.remote?.ohMyDsh
-        if (typeof service?.moveWorkspaceTree !== 'function') {
+        const exactTarget = typeof targetPath === 'string' && targetPath !== ''
+        const move = exactTarget ? service?.moveWorkspaceFolder : service?.moveWorkspaceTree
+        if (typeof move !== 'function') {
           show({ kind: 'failed', code: 'unavailable', data: view?.data })
           return
         }
         let request
         try {
-          request = service.moveWorkspaceTree({ workspaceId, targetWorkspaceId })
+          request = exactTarget
+            ? move.call(service, { workspaceId, targetPath })
+            : move.call(service, { workspaceId, targetWorkspaceId })
         } catch (error) {
           show({ kind: 'failed', code: 'io', message: String(error?.message ?? error), data: view?.data })
           return
@@ -3915,18 +4075,132 @@ window.__ModuleLoader__.load({
           h('span', { className: 'omd-wtItemText' }, harnessCounts(item)))))
       }
 
+      /** 目标文件夹选择器：工作区界面已经把它包成 `uiWorkspace.pickDirectory`。 */
+      function canPickDirectory() {
+        return typeof ctx.get?.('uiWorkspace')?.pickDirectory === 'function'
+          || typeof ctx.remote?.directoryPicker?.pick === 'function'
+      }
+      function pickDirectory() {
+        const chooser = ctx.get?.('uiWorkspace')
+        if (typeof chooser?.pickDirectory === 'function') return Promise.resolve(chooser.pickDirectory())
+        const remote = ctx.remote?.directoryPicker
+        if (typeof remote?.pick === 'function') {
+          return Promise.resolve(remote.pick()).then(result => {
+            if (result?.ok === false) throw new Error(result.error?.message ?? 'directory picker unavailable')
+            return result?.value
+          })
+        }
+        return Promise.resolve(undefined)
+      }
+
+      /**
+       * 父目录 + 文件夹名的表单。拆成两段是为了同时支持「移动」与「重命名」：
+       * 换父目录是移动，改名字是重命名；拼出的完整路径交给宿主校验。
+       */
+      function FolderMoveForm({ source, onCheck, onCancel }) {
+        const [parent, setParent] = React.useState(() => treeParentPath(source.path))
+        const [name, setName] = React.useState(() => treeBaseName(source.path))
+        const [problem, setProblem] = React.useState(null)
+        const [busy, setBusy] = React.useState(false)
+        const targetPath = parent.trim() !== '' && name.trim() !== ''
+          ? treeChildPath(parent.trim(), name.trim())
+          : ''
+        const submit = () => {
+          if (busy) return
+          if (targetPath === '') {
+            setProblem(tr('dialog.folderInvalid'))
+            return
+          }
+          setProblem(null)
+          onCheck(targetPath)
+        }
+        const browse = () => {
+          if (busy || !canPickDirectory()) return
+          setBusy(true)
+          setProblem(null)
+          Promise.resolve().then(() => pickDirectory()).then(path => {
+            if (typeof path === 'string' && path !== '') setParent(path)
+          }, error => {
+            setProblem(format(tr('dialog.pickFailed'), { error: error?.message ?? String(error) }))
+          }).finally(() => setBusy(false))
+        }
+        return h(React.Fragment, null,
+          h('p', { className: 'omd-wtMeta' }, tr('dialog.currentPath')),
+          pathBlock(source.path),
+          h('label', { className: 'omd-wtField' },
+            h('span', { className: 'omd-wtLabel' }, tr('dialog.parentPath')),
+            h('div', { className: 'omd-wtFieldLine' },
+              h('input', {
+                className: 'omd-wtInput',
+                type: 'text',
+                spellCheck: false,
+                autoComplete: 'off',
+                'aria-label': tr('dialog.parentPath'),
+                placeholder: tr('dialog.parentPlaceholder'),
+                value: parent,
+                disabled: busy,
+                onChange: event => setParent(event.target.value),
+                onKeyDown: event => { if (event.key === 'Enter') submit() },
+              }),
+              canPickDirectory()
+                ? h('button', { className: 'omd-btn', type: 'button', disabled: busy, onClick: browse }, tr('dialog.browse'))
+                : null)),
+          h('label', { className: 'omd-wtField' },
+            h('span', { className: 'omd-wtLabel' }, tr('dialog.folderName')),
+            h('input', {
+              className: 'omd-wtInput',
+              type: 'text',
+              spellCheck: false,
+              autoComplete: 'off',
+              'aria-label': tr('dialog.folderName'),
+              placeholder: tr('dialog.folderNamePlaceholder'),
+              value: name,
+              disabled: busy,
+              onChange: event => setName(event.target.value),
+              onKeyDown: event => { if (event.key === 'Enter') submit() },
+            })),
+          h('p', { className: 'omd-wtMeta' }, tr('dialog.folderHint')),
+          targetPath === '' ? null : h(React.Fragment, null,
+            h('p', { className: 'omd-wtMeta' }, tr('dialog.paths')),
+            pathBlock(targetPath)),
+          problem === null ? null : h('p', { className: 'omd-wtError', role: 'alert' }, problem),
+          h('div', { className: 'omd-wtActions' },
+            h('button', { className: 'omd-btn', type: 'button', disabled: busy, onClick: onCancel }, tr('dialog.cancel')),
+            h('button', { className: 'omd-btn omd-btnPrimary', type: 'button', disabled: busy || targetPath === '', onClick: submit }, tr('dialog.check'))))
+      }
+
+      function previewTitle(data, detail) {
+        const title = data.title ?? detail.title ?? ''
+        if (data.mode === 'path' || (data.targetPath !== undefined && data.targetWorkspaceId === undefined)) {
+          return format(tr('dialog.folderPreviewTitle'), { title })
+        }
+        return format(tr('dialog.title'), { title, target: data.targetTitle ?? detail.targetTitle ?? '' })
+      }
+
       function renderDialog(current) {
         if (current === null || current === undefined || current.kind === 'hint') return null
         const data = current.data ?? {}
         const detail = current.detail ?? {}
+        if (current.kind === 'folder') {
+          const source = current.source ?? {}
+          return dialogShell(format(tr('dialog.folderTitle'), { title: source.title ?? '' }),
+            h(FolderMoveForm, {
+              source,
+              onCancel: () => show(null),
+              onCheck: targetPath => openPreview(source.id, undefined, source.title, treeBaseName(targetPath), targetPath),
+            }))
+        }
         if (current.kind === 'checking') {
-          const title = format(tr('dialog.title'), { title: detail.title ?? '', target: detail.targetTitle ?? '' })
+          const title = detail.targetPath !== undefined
+            ? format(tr('dialog.folderTitle'), { title: detail.title ?? '' })
+            : format(tr('dialog.title'), { title: detail.title ?? '', target: detail.targetTitle ?? '' })
           return dialogShell(title, h('p', { className: 'omd-wtText' }, tr('dialog.checking')))
         }
         if (current.kind === 'failed') {
           const running = data.running ?? []
           const sourceId = data.workspaceId ?? current.workspaceId
           const targetId = data.targetWorkspaceId ?? current.targetWorkspaceId
+          const targetPath = data.targetPath ?? current.targetPath
           const sourceTitle = data.title ?? detail.title ?? ''
           const targetTitle = data.targetTitle ?? detail.targetTitle ?? ''
           return dialogShell(
@@ -3941,13 +4215,14 @@ window.__ModuleLoader__.load({
               ? h('p', { className: 'omd-wtMeta' }, tr('dialog.closeRunning'))
               : null,
             h('div', { className: 'omd-wtActions' },
-              running.length > 0 && sourceId !== undefined && targetId !== undefined
-                ? h('button', { className: 'omd-btn', type: 'button', onClick: () => openPreview(sourceId, targetId, sourceTitle, targetTitle) }, tr('dialog.recheck'))
+              running.length > 0 && sourceId !== undefined && (targetId !== undefined || targetPath !== undefined)
+                ? h('button', { className: 'omd-btn', type: 'button', onClick: () => openPreview(sourceId, targetId, sourceTitle, targetTitle, targetPath) }, tr('dialog.recheck'))
                 : null,
               h('button', { className: 'omd-btn', type: 'button', onClick: () => show(null) }, tr('dialog.close')))))
         }
         if (current.kind === 'preview') {
-          const title = format(tr('dialog.title'), { title: data.title ?? detail.title ?? '', target: data.targetTitle ?? detail.targetTitle ?? '' })
+          const title = previewTitle(data, detail)
+          const targetPath = current.targetPath ?? data.targetPath
           const running = Array.isArray(data.running) ? data.running : []
           return dialogShell(title, h(React.Fragment, null,
             h('p', { className: 'omd-wtText' }, tr('dialog.paths')),
@@ -3965,7 +4240,7 @@ window.__ModuleLoader__.load({
               h('button', {
                 className: 'omd-btn omd-btnPrimary',
                 type: 'button',
-                onClick: () => applyPreview(current.workspaceId, current.targetWorkspaceId),
+                onClick: () => applyPreview(current.workspaceId, current.targetWorkspaceId, targetPath),
               }, tr('dialog.confirm')))))
         }
         if (current.kind === 'moving') {
@@ -4006,6 +4281,18 @@ window.__ModuleLoader__.load({
       const root = createRoot(host)
       root.render(h(Overlay))
       disposedRoot = root
+      control.openFolder = target => {
+        if (disposed || !enabledNow()) return
+        const item = itemOf(target.workspaceId)
+        show({
+          kind: 'folder',
+          source: {
+            id: target.workspaceId,
+            title: item?.title ?? target.title ?? target.workspaceId,
+            path: item?.path ?? target.path,
+          },
+        })
+      }
 
       document.addEventListener('dragstart', onDragStart, true)
       document.addEventListener('dragover', onDragOver, true)
@@ -4019,6 +4306,7 @@ window.__ModuleLoader__.load({
 
       return () => {
         disposed = true
+        control.openFolder = null
         document.removeEventListener('dragstart', onDragStart, true)
         document.removeEventListener('dragover', onDragOver, true)
         document.removeEventListener('drop', onDrop, true)
@@ -4537,9 +4825,9 @@ window.__ModuleLoader__.load({
       workspaceStatusTitle: '工作区状态',
       workspaceStatusDescription: '侧栏的工作区行在标题后面显示一个聚合状态点，汇总这个工作区和它嵌套子工作区里的会话状态：等待用户处理、失败、运行中、未读完成。点状态点会打开其中最需要关注的会话；悬停可看各状态的会话数。',
       workspaceStatusOff: '已关闭工作区状态。侧栏工作区行不再显示聚合状态点，已有会话不受影响。',
-      workspaceTreeTitle: '工作区树迁移',
-      workspaceTreeDescription: '把一个工作区拖到另一个工作区树时，确认后把项目文件夹迁到目标目录下，并同步 DSH、Codex、Claude Code 的路径设置与会话记录。第三方 Harness 正在使用这个工作区时，会先提示关闭再允许迁移。',
-      workspaceTreeOff: '已关闭工作区树迁移。侧栏工作区行仍可在同层重排，拖到别的树不会提示迁移。',
+      workspaceTreeTitle: '工作区文件夹迁移',
+      workspaceTreeDescription: '把工作区拖到另一棵树，或在侧栏工作区菜单里选「移动到目标文件夹」，确认后移动磁盘上的项目文件夹，并同步 DSH、Codex、Claude Code 的路径设置与会话记录。第三方 Harness 正在使用这个工作区时，会先提示关闭再允许迁移。',
+      workspaceTreeOff: '已关闭工作区文件夹迁移。侧栏菜单不再显示移动入口，工作区行仍可在同层重排，拖到别的树也不会提示迁移。',
       on: '已开启',
       off: '已关闭',
       saveFailed: '保存失败：{error}',
@@ -4557,9 +4845,9 @@ window.__ModuleLoader__.load({
       workspaceStatusTitle: 'Workspace status',
       workspaceStatusDescription: 'Sidebar workspace rows show an aggregate status dot after the title, combining sessions in the workspace and in its nested child workspaces: waiting for you, failed, running, and unread completions. Click the dot to open the session that needs attention most; hover to see counts for each state.',
       workspaceStatusOff: 'Workspace status is off. Sidebar workspace rows show no aggregate status dot; existing conversations are unaffected.',
-      workspaceTreeTitle: 'Workspace tree migration',
-      workspaceTreeDescription: 'Drag a workspace onto another workspace tree. After confirmation its project folder moves under the target directory, and DSH, Codex and Claude Code path settings and conversation records follow it. A third-party harness using the workspace is detected first and must be closed before migration.',
-      workspaceTreeOff: 'Workspace tree migration is off. Workspace rows can still be reordered among siblings, but dropping one onto another tree does nothing.',
+      workspaceTreeTitle: 'Workspace folder moves',
+      workspaceTreeDescription: 'Drag a workspace onto another tree, or choose “Move to target folder…” from its sidebar menu. After confirmation the project folder moves on disk, and DSH, Codex and Claude Code path settings and conversation records follow it. A third-party harness using the workspace is detected first and must be closed before migration.',
+      workspaceTreeOff: 'Workspace folder moves are off. The sidebar menu hides the move entry, workspace rows can still be reordered among siblings, and dropping one onto another tree does nothing.',
       on: 'On',
       off: 'Off',
       saveFailed: 'Could not save ({error})',

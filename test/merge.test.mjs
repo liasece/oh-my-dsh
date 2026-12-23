@@ -153,7 +153,8 @@ test('合并后：一个模块、一次挂载、一组 Remote 方法', async () 
   const spec = mounted[0]
   assert.equal(spec.package, 'oh-my-dsh')
   const methods = [
-    'ohMyDsh/candidates', 'ohMyDsh/moveWorkspace', 'ohMyDsh/moveWorkspaceTree',
+    'ohMyDsh/candidates', 'ohMyDsh/moveWorkspace', 'ohMyDsh/moveWorkspaceFolder',
+    'ohMyDsh/moveWorkspaceTree', 'ohMyDsh/previewWorkspaceFolderMove',
     'ohMyDsh/previewWorkspaceTreeMove', 'ohMyDsh/workspaces',
   ]
   assert.deepEqual(Object.keys(spec.methods).sort(), methods)
@@ -162,6 +163,8 @@ test('合并后：一个模块、一次挂载、一组 Remote 方法', async () 
   assert.deepEqual(spec.methods['ohMyDsh/moveWorkspace'].parameters.map(parameter => parameter.wire), ['request'])
   assert.deepEqual(spec.methods['ohMyDsh/previewWorkspaceTreeMove'].parameters.map(parameter => parameter.wire), ['request'])
   assert.deepEqual(spec.methods['ohMyDsh/moveWorkspaceTree'].parameters.map(parameter => parameter.wire), ['request'])
+  assert.deepEqual(spec.methods['ohMyDsh/previewWorkspaceFolderMove'].parameters.map(parameter => parameter.wire), ['request'])
+  assert.deepEqual(spec.methods['ohMyDsh/moveWorkspaceFolder'].parameters.map(parameter => parameter.wire), ['request'])
 })
 
 test('合并后：各功能的槽位都在，设置合成一页', async () => {

@@ -1,7 +1,8 @@
 /**
- * 工作区树拖动的浏览器侧门禁：只按宿主 DOM 契约与 Remote 结果驱动，不挂整棵
- * Harness 树。这里守住：跨父树才接管，同父级仍交给 DSH 原生排序；确认前绝不
- * 调 move；运行中的 Harness 警告可以重新检测；关闭开关不拦截任何东西。
+ * 工作区文件夹迁移的浏览器侧门禁：只按宿主 DOM / contextMenus 契约与 Remote
+ * 结果驱动，不挂整棵 Harness 树。这里守住：跨父树才接管，同父级仍交给 DSH
+ * 原生排序；菜单表单可改名或换父目录；确认前绝不调 move；运行中的 Harness
+ * 警告可以重新检测；关闭开关不显示入口，也不拦截任何东西。
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
@@ -87,6 +88,7 @@ async function applyClient(exports, { configForms, remote, data } = {}) {
   const { act } = require('react-dom/test-utils')
   const slots = new Map()
   const dictionaries = new Map()
+  const menus = new Map()
   const ctx = {
     effect: (factory) => {
       const value = factory()
@@ -99,6 +101,9 @@ async function applyClient(exports, { configForms, remote, data } = {}) {
     sessions: { binding: () => undefined, list: { getSnapshot: () => ({ byId: data?.byId ?? {} }) }, scope: id => ({ sessionId: id }) },
     shortcuts: { observeFixedInput: () => () => {} },
     remote: { $mount: async () => () => {}, models: { catalog: async () => ({ ok: true, value: { groups: [] } }) }, ...(remote ?? {}) },
+    contextMenus: {
+      register: options => { menus.set(options.id, options); return () => {} },
+    },
     get: (name) => {
       if (name === 'configForms') return configForms
       if (name === 'conversation') return data?.conversation
@@ -112,7 +117,7 @@ async function applyClient(exports, { configForms, remote, data } = {}) {
     inject: (_deps, callback) => { callback(ctx); const done = Promise.resolve(); done.dispose = async () => {}; return done },
   }
   await act(async () => { await exports.apply(ctx) })
-  return { slots, dictionaries }
+  return { slots, dictionaries, menus }
 }
 
 const ITEMS = [
@@ -172,16 +177,37 @@ const reportValue = {
   ...previewValue, ok: true, movedTotal: 3, moved: ['s-a', 's-in', 's-x'], skipped: [], bytes: 1234,
   backupDir: '/backups/workspace-move/stamp', reindexed: true, running: [],
 }
+const folderPreviewValue = {
+  ...previewValue,
+  mode: 'path', targetTitle: 'Alpha Renamed', targetPath: '/repo/src/alpha-renamed', toPath: '/repo/src/alpha-renamed',
+  targetWorkspaceId: undefined,
+  workspaces: [
+    { id: 'w-a', title: 'Alpha', fromPath: '/repo/src/alpha', toPath: '/repo/src/alpha-renamed', sessionCount: 2 },
+    { id: 'w-inside', title: 'Nested', fromPath: '/repo/src/alpha/packages/beta', toPath: '/repo/src/alpha-renamed/packages/beta', sessionCount: 1 },
+  ],
+}
+const folderReportValue = {
+  ...folderPreviewValue, ok: true, movedTotal: 3, moved: ['s-a', 's-in', 's-x'], skipped: [], bytes: 1234,
+  backupDir: '/backups/workspace-move/stamp', reindexed: true, running: [],
+}
 
 async function setUp({ enabled = true, remote } = {}) {
   const exports = loadClient()
   const form = fakeForm({ workspaceTreeMove: { enabled: { get: () => enabled } } })
-  const calls = { preview: [], move: [] }
+  const calls = { preview: [], move: [], folderPreview: [], folderMove: [] }
   const service = {
     previewWorkspaceTreeMove: async req => { calls.preview.push(req); return remote?.preview ? remote.preview(req, calls.preview.length) : { ok: true, value: previewValue } },
     moveWorkspaceTree: async req => { calls.move.push(req); return remote?.move ? remote.move(req, calls.move.length) : { ok: true, value: reportValue } },
+    previewWorkspaceFolderMove: async req => {
+      calls.folderPreview.push(req)
+      return remote?.folderPreview ? remote.folderPreview(req, calls.folderPreview.length) : { ok: true, value: folderPreviewValue }
+    },
+    moveWorkspaceFolder: async req => {
+      calls.folderMove.push(req)
+      return remote?.folderMove ? remote.folderMove(req, calls.folderMove.length) : { ok: true, value: folderReportValue }
+    },
   }
-  await applyClient(exports, {
+  const mounted = await applyClient(exports, {
     configForms: { get: () => form },
     remote: { ohMyDsh: service },
     data: { workspaces: { list: { getSnapshot: () => ({ items: ITEMS }) } } },
@@ -198,7 +224,7 @@ async function setUp({ enabled = true, remote } = {}) {
     await act(async () => { button.click(); await Promise.resolve(); await Promise.resolve() })
     await settle()
   }
-  return { act, settle, calls, groups, query, clickText, service }
+  return { act, settle, calls, groups, query, clickText, service, menus: mounted.menus }
 }
 
 test('拖动跨父树：dragover 接管、松手先预览，确认后才迁移并显示结果', async () => {
@@ -341,6 +367,59 @@ test('drop 未触发时用 dragend 兜底打开预览，且不二次弹窗', asy
     await h.act(async () => { fire(h.groups['w-b'].row, 'dragend', t) })
     await h.settle()
     assert.equal(h.calls.preview.length, 1)
+  } finally {
+    dom.restore()
+  }
+})
+
+test('侧栏工作区菜单：移动到目标文件夹，父目录与名字可改，确认前只预览', async () => {
+  const dom = withDom()
+  try {
+    const h = await setUp()
+    const menu = h.menus.get('oh-my-dsh.workspace-folder')
+    assert.ok(menu !== undefined, '注册了工作区菜单入口')
+    const actions = menu.resolve({ workspaceId: 'w-a', path: '/repo/src/alpha', displayTitle: 'Alpha' })
+    assert.equal(actions.length, 1)
+    assert.equal(actions[0].label, '移动到目标文件夹…')
+
+    await h.act(async () => { actions[0].run(); await Promise.resolve() })
+    const dialog = h.query('.omd-wtDialog')
+    assert.match(dialog?.textContent ?? '', /移动「Alpha」到目标文件夹/)
+    assert.match(dialog?.textContent ?? '', /当前路径/)
+    const inputs = [...globalThis.document.querySelectorAll('.omd-wtInput')]
+    assert.equal(inputs.length, 2)
+    assert.equal(inputs[0].value, '/repo/src')
+    assert.equal(inputs[1].value, 'alpha')
+
+    // 改最后一段就是重命名；浏览器侧只把拼好的完整路径交给宿主。
+    await h.act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(globalThis.window.HTMLInputElement.prototype, 'value').set
+      setter.call(inputs[1], 'alpha-renamed')
+      inputs[1].dispatchEvent(new globalThis.window.Event('input', { bubbles: true }))
+    })
+    assert.match(h.query('.omd-wtDialog')?.textContent ?? '', /\/repo\/src\/alpha-renamed/)
+
+    await h.clickText('检查并继续')
+    assert.deepEqual(h.calls.folderPreview, [{ workspaceId: 'w-a', targetPath: '/repo/src/alpha-renamed' }])
+    assert.equal(h.calls.folderMove.length, 0, '预览不迁移')
+    assert.match(h.query('.omd-wtDialog')?.textContent ?? '', /把「Alpha」移到这个目标文件夹？/)
+    assert.match(h.query('.omd-wtDialog')?.textContent ?? '', /\/repo\/src\/alpha-renamed/)
+
+    await h.clickText('迁移到这个目录')
+    assert.deepEqual(h.calls.folderMove, [{ workspaceId: 'w-a', targetPath: '/repo/src/alpha-renamed' }])
+    assert.match(h.query('.omd-wtDialog')?.textContent ?? '', /已迁移到新目录/)
+  } finally {
+    dom.restore()
+  }
+})
+
+test('关掉开关后工作区菜单不显示移动入口', async () => {
+  const dom = withDom()
+  try {
+    const h = await setUp({ enabled: false })
+    const menu = h.menus.get('oh-my-dsh.workspace-folder')
+    assert.ok(menu !== undefined, '菜单贡献仍注册，但 resolve 为空')
+    assert.deepEqual(menu.resolve({ workspaceId: 'w-a', path: '/repo/src/alpha', displayTitle: 'Alpha' }), [])
   } finally {
     dom.restore()
   }

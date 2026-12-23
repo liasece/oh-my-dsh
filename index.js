@@ -43,7 +43,7 @@ export function apply(ctx, config) {
   peakValley.apply(ctx, sections.peakValley)
   const workspaceMove = createWorkspaceMove(ctx, config?.workspaceMove ?? {})
   // 两个方向共用同一个 DSH 迁移内核，但开关互不牵连：关掉设置页的「工作区
-  // 目录」只影响那一页与 relocate_workspace，拖动树迁移照常可用。
+  // 目录」只影响那一页与 relocate_workspace，从侧栏发起的文件夹迁移照常可用。
   const workspaceTreeMove = createWorkspaceTreeMove(ctx, config?.workspaceTreeMove ?? {}, { workspaceMove })
   registerService(ctx, { candidates: sections.candidates, workspaceMove, workspaceTreeMove })
   sessionCreation.apply(ctx, config?.sessionCreation)
