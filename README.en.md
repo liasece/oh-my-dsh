@@ -101,7 +101,7 @@ The tool takes a required `session` and `message`. `session` accepts a conversat
 
 Only a turn started by the conversation's own user can open a message. If the current turn was started by a message from another conversation, the agent may only reply to that sender. A relay chain stops after 8 hops: past that the tool refuses and asks you to continue in the target conversation, so two conversations cannot burn model quota on each other forever. One turn can send at most 4 messages; the rest wait for a later turn. Plan mode, guest turns and subagent sessions cannot use the tool.
 
-The message lands in the receiver's inbox: an idle conversation starts a turn, a busy one queues it without interrupting its work. The result is `{ sessionId, title, messageId }`; `messageId` only means the inbox accepted the message, not that it has been processed or persisted yet.
+The message lands in the receiver's inbox immediately: an idle conversation starts a turn, and a running one reads it at its next step boundary, so a conversation parked in `wait_agent` wakes up at once instead of waiting for its current turn to finish. This matches the built-in `session_send_message`; the tradeoff is that the message can arrive mid-turn. The result is `{ sessionId, title, messageId }`; `messageId` only means the inbox accepted the message, not that it has been processed or persisted yet.
 
 ## Moving a project to another directory
 

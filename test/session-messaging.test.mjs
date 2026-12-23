@@ -29,7 +29,12 @@ function makeAgent(session, route = { provider: 'example', model: 'current' }) {
     session,
     model: { current: () => route },
     inbox: [],
-    followup(message) { this.inbox.push(message) },
+    // 分开记两条投递通道：`followup` 落 next-turn（等回合结束），`steer` 落
+    // next-step（下一个 step 边界就消费）。断言只看 `inbox` 会让两种语义混在一起。
+    steered: [],
+    followedUp: [],
+    followup(message) { this.followedUp.push(message); this.inbox.push(message) },
+    steer(message) { this.steered.push(message); this.inbox.push(message) },
   }
   return agent
 }
@@ -154,6 +159,14 @@ test('用户回合可以把消息投给另一个独立会话，正文带发送�
     { type: 'text', text: 'Session session-parent sent a message: ' },
     { type: 'text', text: '检查 README 的安装步骤' },
   ])
+})
+
+test('消息走 steer 立即进 next-step 队列，不挂在 next-turn 等回合结束', async t => {
+  const h = await harness(t)
+  await h.call({ session: 'session-target', message: '对方正卡在 wait_agent' })
+  assert.equal(h.target.steered.length, 1)
+  assert.equal(h.target.followedUp.length, 0, 'followup 只在回合边界投递，协作延迟太大')
+  assert.equal(h.target.steered[0].source.form, 'relay')
 })
 
 test('同一步重放同一调用只投一次，新一步可以再发', async t => {
