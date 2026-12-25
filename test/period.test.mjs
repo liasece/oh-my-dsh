@@ -79,6 +79,7 @@ test('跨零点的区间按 >=start 或 <end 命中', () => {
 test('start 等于 end 视为空区间，永不命中', () => {
   const empty = [{ start: '09:00', end: '09:00', provider: 'p', model: 'm' }]
   assert.equal(windowAt(empty, at('2026-11-02T09:00:00+08:00'), TZ), undefined)
+  assert.equal(minutesToNextBoundary(empty, at('2026-11-02T08:00:00+08:00'), TZ), undefined)
 })
 
 test('同一时刻命中多段时取配置顺序里的第一条', () => {

@@ -199,3 +199,32 @@ test('同一会话同一轮只生成一次，进入下一轮时取消旧的', as
   cache.get(fakeSession({ seq: 2 }), new AbortController().signal)
   assert.equal(calls, 2)
 })
+
+test('长回复耗尽历史预算后保留最近的用户消息和最新回复', async () => {
+  const replies = Array.from({ length: 8 }, (_, i) => ({
+    ...assistant(String(i).repeat(4000)), source: { kind: 'model' },
+  }))
+  const ctx = fakeContext(textChunks('["继续"]'))
+  const session = fakeSession({ messages: [user('请查问题'), ...replies] })
+  const result = await generateCandidates(ctx, section(), session, new AbortController().signal)
+  assert.equal(result.reason, 'ok')
+  const history = ctx.calls[0].options.messages.slice(0, -1)
+  assert.equal(history[0].content[0].text, '请查问题')
+  assert.equal(history.at(-1).content[0].text, '7'.repeat(4000))
+  assert.ok(history.reduce((sum, message) => sum + message.content[0].text.length, 0) <= 24000)
+})
+
+test('已取消的调用不启动生成，取消一个等待者不影响同回合的其他等待者', async () => {
+  const ctx = fakeContext(textChunks('["继续"]'))
+  const cache = createCandidateCache(ctx, section())
+  const session = fakeSession()
+  await assert.rejects(async () => cache.get(session, AbortSignal.abort()), { name: 'AbortError' })
+  assert.equal(ctx.calls.length, 0)
+  const first = new AbortController()
+  const cancelled = cache.get(session, first.signal)
+  const remaining = cache.get(session)
+  first.abort()
+  await assert.rejects(cancelled, { name: 'AbortError' })
+  assert.deepEqual((await remaining).suggestions, ['继续'])
+  assert.equal(ctx.calls.length, 1)
+})

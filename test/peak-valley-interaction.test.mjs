@@ -81,9 +81,10 @@ function loadClient() {
     if (specifier === 'zod') return require('zod')
     if (specifier === 'react/jsx-runtime') return require('react/jsx-runtime')
     if (specifier === 'react-dom') return require('react-dom')
+    if (specifier === 'react-dom/client') return require('react-dom/client')
     if (specifier === '@deepseek-ai/dsh-client-ui-primitives') {
       return {
-        MenuSurface: ({ children, ...rest }) => React.createElement('div', rest, children),
+        MenuSurface: React.forwardRef((props, ref) => React.createElement('div', { ...props, ref })),
         IconSettingsOutlineRegular: (props) => React.createElement('svg', { 'data-icon': 'settings', ...props }),
         IconCloseOutlineRegular: (props) => React.createElement('svg', { 'data-icon': 'close', ...props }),
       }
@@ -145,7 +146,7 @@ async function collect(exports, { remote, configForms, shortcuts } = {}) {
       },
     },
   }
-  await exports.apply(ctx)
+  await React.act(async () => { await exports.apply(ctx) })
   registered.dictionaries = dictionaries
   return registered
 }
@@ -155,7 +156,7 @@ async function mount(Component, props) {
   const { dom, restore } = withDom()
   const container = dom.window.document.getElementById('root')
   const root = createRoot(container)
-  const { act } = require('react-dom/test-utils')
+  const { act } = React
   await act(async () => {
     root.render(React.createElement(Component, props))
   })
@@ -173,7 +174,7 @@ async function mount(Component, props) {
 }
 
 /** 造一个配置表单替身。 */
-function fakeForm({ sessions = {}, peakWindows, writable = true } = {}) {
+function fakeForm({ sessions = {}, peakWindows, writable = true, lastToggle } = {}) {
   let current = {
     enabled: true,
     sessions,
@@ -189,6 +190,7 @@ function fakeForm({ sessions = {}, peakWindows, writable = true } = {}) {
       peakValley: {
         enabled: { get: () => current.enabled !== false },
         sessions: { get: () => ({ ...current.sessions }) },
+        lastToggle: { get: () => lastToggle },
         peakWindows: { get: () => current.peakWindows.map((row) => ({ ...row })) },
         timeZone: { get: () => current.timeZone ?? 'Asia/Shanghai' },
         offPeakRoute: { get: () => ({ provider: 'p-off', model: 'm-off' }) },
@@ -390,7 +392,8 @@ test('设置页：没有任何保存按钮，改一下就直接写入', async ()
     ...injected,
     t: (key) => registrations.dictionaries.get('oh-my-dsh.peak-valley').zh[key] ?? key,
   })
-  const { act, Simulate } = require('react-dom/test-utils')
+  const { act } = React
+  const { Simulate } = require('react-dom/test-utils')
 
   assert.equal(
     [...ui.container.querySelectorAll('button')].some((b) => /保存/.test(b.textContent)),
@@ -436,7 +439,8 @@ test('设置页：换 provider 时模型自动落到该 provider 的第一个模
     ...injected,
     t: (key) => registrations.dictionaries.get('oh-my-dsh.peak-valley').zh[key] ?? key,
   })
-  const { act, Simulate } = require('react-dom/test-utils')
+  const { act } = React
+  const { Simulate } = require('react-dom/test-utils')
   const selects = () => ui.container.querySelectorAll('select.pvm-select')
 
   // 第 1 段的 provider（索引 2）改成 p-off，其模型只有 m-off
@@ -551,7 +555,8 @@ test('设置页：路由为空时不写入，只提示（目录为空也不能�
     ...injected,
     t: (key) => registrations.dictionaries.get('oh-my-dsh.peak-valley').zh[key] ?? key,
   })
-  const { act, Simulate } = require('react-dom/test-utils')
+  const { act } = React
+  const { Simulate } = require('react-dom/test-utils')
 
   // 改一个时间：整表仍缺 provider/model，必须拒绝写入
   await act(async () => {
@@ -575,7 +580,7 @@ test('设置页：增删时段立即写入', async () => {
     ...injected,
     t: (key) => registrations.dictionaries.get('oh-my-dsh.peak-valley').zh[key] ?? key,
   })
-  const { act } = require('react-dom/test-utils')
+  const { act } = React
   const writes = () => form.writes.filter((w) => w.ops !== undefined)
   const click = async (label) => {
     const button = [...ui.container.querySelectorAll('button')].find((b) => b.textContent === label)
@@ -616,7 +621,8 @@ test('设置页：写入落地前的配置推送不会把刚改的值冲掉', as
     ...injected,
     t: (key) => registrations.dictionaries.get('oh-my-dsh.peak-valley').zh[key] ?? key,
   })
-  const { act, Simulate } = require('react-dom/test-utils')
+  const { act } = React
+  const { Simulate } = require('react-dom/test-utils')
 
   await act(async () => {
     Simulate.change(ui.container.querySelectorAll('select.pvm-select')[0], { target: { value: '10:00' } })
@@ -708,7 +714,7 @@ test('设置页：关掉一个功能时收起它的板块，再点开关就展�
   await ui.unmount()
 })
 
-test('设置页：工作区目录板块能列出、禁用活动中的工作区、确认后发起迁移', async () => {
+for (const reindexed of [true, false]) test(`设置页：确认迁移后显示新目录（内存索引${reindexed ? '已更新' : '待重建'}）`, async () => {
   const workspaces = [
     { id: 'ws-old', title: '旧项目', path: '/tmp/old-project', sessionCount: 3, liveCount: 0 },
     { id: 'ws-live', title: '在跑的项目', path: '/tmp/live-project', sessionCount: 1, liveCount: 1 },
@@ -725,6 +731,8 @@ test('设置页：工作区目录板块能列出、禁用活动中的工作区�
         workspaces: async () => ({ ok: true, value: { available: true, enabled: true, workspaces } }),
         moveWorkspace: async request => {
           moves.push(request)
+          // 需要重启时注册表仍是旧快照，列表必须直接采用迁移报告的路径。
+          if (reindexed) workspaces[0] = { ...workspaces[0], path: request.targetPath }
           return {
             ok: true,
             value: {
@@ -737,7 +745,7 @@ test('设置页：工作区目录板块能列出、禁用活动中的工作区�
               skipped: [],
               bytes: 1024,
               backupDir: '/tmp/backups/stamp',
-              reindexed: true,
+              reindexed,
               // 只被加载、没跑回合的会话：迁移照做，但结果里要说清重启前不能用。
               resident: ['session-a'],
             },
@@ -780,6 +788,7 @@ test('设置页：工作区目录板块能列出、禁用活动中的工作区�
   await settle()
 
   assert.deepEqual(moves, [{ workspaceId: 'ws-old', targetPath: '/tmp/new-project' }], '确认后按填的路径迁移')
+  assert.equal(rows[0].querySelector('.omd-wsPath').textContent, '/tmp/new-project')
   assert.match(ui.container.textContent, /已把 2 个会话迁到/, '结果区报告迁移数量')
   assert.match(ui.container.textContent, /\/tmp\/backups\/stamp/, '结果区给出备份位置')
   assert.match(ui.container.textContent, /1 个会话已加载但当时空闲/, '已加载但空闲的会话要求先重启 DSH')
@@ -803,4 +812,22 @@ test('设置页：宿主没有提供工作区接口时板块显示不支持，�
   assert.match(ui.container.textContent, /没有提供工作区注册表/, '缺少接口时给出可读结论')
   assert.doesNotMatch(ui.container.textContent, /读取工作区失败/, '不把缺接口报成读取失败')
   await ui.unmount()
+})
+
+test('清空继承来的会话覆盖后，旧会话不再自动开启，新会话仍能继承', async () => {
+  const form = fakeForm({ sessions: { old: true }, lastToggle: { on: true, at: 1 } })
+  const registrations = await collect(loadClient(), { configForms: { get: () => form } })
+  const { component, options } = registrations.get('oh-my-dsh')
+  const ui = await mount(component, options.inject())
+  try {
+    const before = Date.now()
+    await ui.act(async () => ui.container.querySelector('.pvm-row .pvm-button').click())
+    const [sessions, toggle] = form.writes[0].ops
+    assert.deepEqual(sessions.value, {})
+    assert.deepEqual(toggle.path, ['peakValley', 'lastToggle'])
+    assert.equal(toggle.value.on, true)
+    assert.ok(toggle.value.at >= before)
+  } finally {
+    await ui.unmount()
+  }
 })

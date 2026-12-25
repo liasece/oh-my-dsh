@@ -418,9 +418,10 @@ test('工作区树迁移成功：文件夹、DSH 记录/日志、Codex 与 Claud
   // 有一个会话被加载着但空闲（定时任务唤醒过一次后就是这样）：迁移照做，
   // 但它的写句柄还钉着旧目录，报告里要点名，界面才能要求先重启 DSH。
   f.live.push({ id: 'session-a', header: { cwd: f.sourcePath } })
+  f.live.push({ id: 'session-deep', header: { cwd: f.deepPath } })
   const report = await f.tree.move({ workspaceId: 'ws-src', targetWorkspaceId: 'ws-dst' })
   assert.equal(report.ok, true)
-  assert.deepEqual(report.resident, ['session-a'], '迁走的空闲会话要在报告里点名')
+  assert.deepEqual(report.resident.sort(), ['session-a', 'session-deep'], '迁走的空闲会话要在报告里点名')
   assert.equal(report.fromPath, f.sourcePath)
   assert.equal(report.toPath, f.toPath)
   assert.equal(report.movedTotal, 3)
@@ -553,6 +554,11 @@ test('工作区树迁移中段失败：文件夹搬回、已迁的 DSH 记录反
   const f = await fixture(t)
   const beforeConfig = await readFile(join(f.codexRoot, 'config.toml'), 'utf8')
   const beforeClaude = await readFile(join(f.home, '.claude.json'), 'utf8')
+  await writeDshSession(f.sessionsRoot, f.childToPath, 'unrelated')
+  const originalTarget = projectDir(f.sessionsRoot, f.childToPath)
+  const originalLog = join(originalTarget, 'unrelated', 'session.v4.jsonl.zstd')
+  const originalData = await readFile(originalLog)
+  await writeFile(join(projectDir(f.sessionsRoot, f.childPath), 'notes'), 'keep')
   let calls = 0
   const wrapped = {
     ...f.workspaceMove,
@@ -575,6 +581,9 @@ test('工作区树迁移中段失败：文件夹搬回、已迁的 DSH 记录反
   assert.equal(await exists(projectDir(f.sessionsRoot, f.sourcePath)), true)
   assert.equal(await exists(projectDir(f.sessionsRoot, f.childPath)), true)
   assert.equal(await exists(projectDir(f.sessionsRoot, f.toPath)), false)
+  assert.deepEqual(await readdir(originalTarget), ['unrelated'])
+  assert.deepEqual(await readFile(originalLog), originalData)
+  assert.deepEqual((await readdir(projectDir(f.sessionsRoot, f.childPath))).sort(), ['notes', 'session-b'])
   assert.equal(await readFile(join(f.codexRoot, 'config.toml'), 'utf8'), beforeConfig)
   assert.equal(await readFile(join(f.home, '.claude.json'), 'utf8'), beforeClaude)
 })
@@ -590,4 +599,121 @@ test('工作区树端口：harness 清单与拒绝原因走稳定 code；关闭�
   assert.equal(unchecked.runningChecked, false)
   assert.equal(unchecked.runningReason, 'process-list-unavailable')
   assert.equal(unchecked.ok, true)
+})
+
+test('Windows 盘符、网络共享、带引号的进程名以及根目录拼接遵守相同路径规则', async () => {
+  const { childPath } = await import('../lib/workspace-tree-move/paths.js')
+  const { mentionsPath } = await import('../lib/workspace-tree-move/harness-util.js')
+  assert.equal(childPath('/', 'work'), '/work')
+  assert.equal(childPath('C:\\', 'work'), 'C:\\work')
+  assert.equal(isSameOrInside('C:\\PROJECT', 'c:\\project'), true)
+  assert.equal(isSameOrInside('\\\\Server\\Share\\project', '\\\\server\\share'), true)
+  assert.equal(mentionsPath(JSON.stringify({ cwd: 'C:\\PROJECT' }), 'c:\\project'), true)
+  const result = await detectRunningHarnesses({
+    platform: 'win32', roots: ['C:\\project'],
+    processes: [{ pid: 124, command: '"C:\\Program Files\\Codex\\codex.exe" app-server' }],
+  })
+  assert.equal(result.harnesses[0]?.id, 'codex')
+})
+
+test('配置和历史只改路径字段，保留提示词、无关表头、注释和未变化行', async t => {
+  const f = await fixture(t)
+  const from = f.sourcePath
+  const to = join(f.targetPath, "O'Brien")
+  const config = join(f.codexRoot, 'config.toml')
+  const history = join(f.claudeRoot, 'history.jsonl')
+  const original = `[other."${from}"]\n[projects.'${from}'] # "${from}"\n`
+  await writeFile(config, original)
+  const other = ' { "messages": [ "unchanged" ] }\r\n'
+  await writeFile(history, other + JSON.stringify({ project: from }) + '\r\n')
+  const globals = join(f.codexRoot, '.codex-global-state.json')
+  const prompt = from + '/src 请看一下'
+  await writeFile(globals, JSON.stringify({ roots: [from], 'prompt-history': [prompt] }))
+  const claude = join(f.home, '.claude.json')
+  await writeFile(claude, JSON.stringify({ githubRepoPaths: { repo: [from] }, lastPrompt: prompt }))
+
+  await f.tree.move({ workspaceId: 'ws-src', targetPath: to })
+  assert.equal(await readFile(config, 'utf8'), `[other."${from}"]\n[projects."${to}"] # "${from}"\n`)
+  assert.deepEqual(JSON.parse(await readFile(globals)), { roots: [to], 'prompt-history': [prompt] })
+  assert.deepEqual(JSON.parse(await readFile(claude)), { githubRepoPaths: { repo: [to] }, lastPrompt: prompt })
+  assert.equal(await readFile(history, 'utf8'), other + JSON.stringify({ project: to }) + '\r\n')
+})
+
+test('目标 TOML 表头的引号、空格和注释不同也拒绝合并', async t => {
+  const f = await fixture(t)
+  await writeFile(join(f.codexRoot, 'config.toml'), f.codexConfig + `[ projects . '${f.toPath}' ] # target\n`)
+  const preview = await f.tree.preview({ workspaceId: 'ws-src', targetWorkspaceId: 'ws-dst' })
+  assert.equal(preview.code, 'harness-conflict')
+})
+
+test('目录和文件夹操作共用迁移互斥，失败释放后能再次执行', async t => {
+  const f = await fixture(t, { workspaceEnabled: true })
+  const tree = createWorkspaceTreeMove(f.ctx, {}, {
+    ...f.options,
+    detectRunning: async () => {
+      await assert.rejects(f.workspaceMove.move({ workspaceId: 'ws-src', targetPath: f.targetPath }), /另一个工作区正在迁移/)
+      throw new Error('detection failed')
+    },
+  })
+  const request = { workspaceId: 'ws-src', targetWorkspaceId: 'ws-dst' }
+  await assert.rejects(tree.move(request), /detection failed/)
+  assert.equal((await f.tree.move(request)).ok, true)
+})
+
+test('规划后配置或数据库被其他写入者更新，撤销本次改动并保留外部更新', async t => {
+  const f = await fixture(t)
+  const request = { home: f.home, fromPath: f.sourcePath, toPath: f.toPath }
+  const globals = join(f.codexRoot, '.codex-global-state.json')
+  const config = join(f.codexRoot, 'config.toml')
+  const plan = await planCodex(request)
+  await writeFile(globals, '{"roots":["/changed"]}')
+  const tx = new FileTransaction(join(f.base, 'tx'))
+  await tx.init()
+  await assert.rejects(plan.apply(tx), /变更/)
+  assert.deepEqual(await tx.rollback(), [])
+  assert.equal(await readFile(globals, 'utf8'), '{"roots":["/changed"]}')
+  assert.equal(await readFile(config, 'utf8'), f.codexConfig)
+
+  const db = new DatabaseSync(join(f.codexRoot, 'state_5.sqlite'))
+  t.after(() => db.close())
+  db.exec('CREATE TABLE threads (id TEXT PRIMARY KEY, cwd TEXT)')
+  db.prepare('INSERT INTO threads VALUES (?, ?)').run('one', f.sourcePath)
+  const next = await planCodex(request)
+  db.prepare('UPDATE threads SET cwd = ?').run('/other')
+  const tx2 = new FileTransaction(join(f.base, 'tx2'))
+  await tx2.init()
+  await assert.rejects(next.apply(tx2), /变更/)
+  assert.deepEqual(await tx2.rollback(), [])
+  assert.equal(db.prepare('SELECT cwd FROM threads').get().cwd, '/other')
+  assert.equal(await readFile(config, 'utf8'), f.codexConfig)
+})
+
+test('外部程序改写了已迁移配置时，回滚保留外部版本和原件备份', async t => {
+  const f = await fixture(t)
+  const file = join(f.codexRoot, 'config.toml')
+  const tx = new FileTransaction(join(f.base, 'rollback'))
+  await tx.init()
+  await tx.writeFile(file, 'intermediate')
+  await writeFile(file, 'concurrent update')
+  const errors = await tx.rollback()
+  assert.match(errors[0], /变更/)
+  assert.equal(await readFile(file, 'utf8'), 'concurrent update')
+  assert.equal(await readFile(join(tx.backupDir, 'files', '0001-config.toml'), 'utf8'), f.codexConfig)
+})
+
+test('只读检查期间关闭文件夹迁移开关，执行取消且不移动项目或改写第三方配置', async t => {
+  const f = await fixture(t)
+  const section = { enabled: true }
+  const tree = createWorkspaceTreeMove(f.ctx, section, {
+    ...f.options,
+    async detectRunning() {
+      section.enabled = false
+      return { checked: true, harnesses: [] }
+    },
+  })
+  await assert.rejects(tree.move({ workspaceId: 'ws-src', targetWorkspaceId: 'ws-dst' }),
+    error => error.code === 'disabled')
+  assert.equal(await exists(f.sourcePath), true)
+  assert.equal(await exists(f.toPath), false)
+  assert.equal(await readFile(join(f.codexRoot, 'config.toml'), 'utf8'), f.codexConfig)
 })

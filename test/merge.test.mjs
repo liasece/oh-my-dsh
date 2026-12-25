@@ -11,6 +11,7 @@
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { remoteSpec } from '../lib/remote.js'
 import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -75,10 +76,11 @@ function loadClient() {
     if (specifier === 'react') return React
     if (specifier === 'react/jsx-runtime') return require('react/jsx-runtime')
     if (specifier === 'react-dom') return require('react-dom')
+    if (specifier === 'react-dom/client') return require('react-dom/client')
     if (specifier === 'zod') return require('zod')
     if (specifier === '@deepseek-ai/dsh-client-ui-primitives') {
       return {
-        MenuSurface: ({ children, ...rest }) => React.createElement('div', rest, children),
+        MenuSurface: React.forwardRef((props, ref) => React.createElement('div', { ...props, ref })),
         IconSettingsOutlineRegular: (props) => React.createElement('svg', { 'data-icon': 'settings', ...props }),
         IconCloseOutlineRegular: (props) => React.createElement('svg', { 'data-icon': 'close', ...props }),
       }
@@ -136,7 +138,7 @@ async function applyClient(exports, { configForms, remote, shortcuts, conversati
       return done
     },
   }
-  await exports.apply(ctx)
+  await React.act(async () => { await exports.apply(ctx) })
   return { slots, dictionaries, mounted }
 }
 
@@ -158,7 +160,13 @@ test('合并后：一个模块、一次挂载、一组 Remote 方法', async () 
     'ohMyDsh/previewWorkspaceTreeMove', 'ohMyDsh/workspaces',
   ]
   assert.deepEqual(Object.keys(spec.methods).sort(), methods)
-  for (const name of methods) assert.equal(spec.methods[name].service, 'ohMyDsh', `${name} 属于同一个服务`)
+  const host = remoteSpec(require('zod').z)
+  for (const name of methods) {
+    assert.equal(spec.methods[name].service, 'ohMyDsh', `${name} 属于同一个服务`)
+    assert.deepEqual(spec.methods[name].result.spec.jsonSchema, host.methods[name].result.jsonSchema, name)
+    assert.deepEqual(spec.methods[name].parameters.map(p => p.codec.jsonSchema),
+      host.methods[name].parameters.map(p => p.codec.jsonSchema), name)
+  }
   assert.deepEqual(spec.methods['ohMyDsh/workspaces'].parameters, [], '列出工作区不带参数')
   assert.deepEqual(spec.methods['ohMyDsh/moveWorkspace'].parameters.map(parameter => parameter.wire), ['request'])
   assert.deepEqual(spec.methods['ohMyDsh/previewWorkspaceTreeMove'].parameters.map(parameter => parameter.wire), ['request'])
@@ -230,7 +238,7 @@ async function mount(Component, props) {
   const root = createRoot(container)
   const act = async (body) => {
     let result
-    await require('react-dom/test-utils').act(async () => {
+    await React.act(async () => {
       result = body === undefined ? undefined : await body()
     })
     return result
@@ -240,6 +248,7 @@ async function mount(Component, props) {
     dom,
     container,
     act,
+    update: next => act(() => root.render(React.createElement(Component, next))),
     async unmount() {
       await act(async () => { root.unmount() })
       restore()
@@ -320,6 +329,92 @@ test('提示词候选：关掉后不请求，也不渲染', async () => {
     assert.equal(calls, enabled ? 1 : 0, enabled ? '开着时应请求一次' : '关掉后不该发请求')
     if (!enabled) assert.equal(ui.container.innerHTML, '', '关掉后槽位里不该有内容')
 
+    await ui.unmount()
+  }
+})
+
+test('挂载失败和重复卸载都释放 Remote，界面清理抛错也不会遗留挂载', async () => {
+  const client = loadClient()
+  let mounted = 0
+  const remote = { $mount: async () => { mounted++; return () => { mounted-- } } }
+  await assert.rejects(client.apply({ remote, inject() { throw new Error('inject failed') } }), /inject failed/)
+  assert.equal(mounted, 0)
+  const cleanup = await client.apply({
+    remote,
+    inject: () => Object.assign(Promise.resolve(), { dispose() { throw new Error('dispose failed') } }),
+  })
+  await assert.rejects(cleanup(), /dispose failed/)
+  await assert.rejects(cleanup(), /dispose failed/)
+  assert.equal(mounted, 0)
+})
+
+test('同一槽位切换会话时立即清掉旧候选，返回时按 Host 最新回合读取', async () => {
+  let text = 'A 的第一轮'
+  const pending = Promise.withResolvers()
+  const { slots } = await applyClient(loadClient(), {
+    remote: { ohMyDsh: {
+      candidates: async ({ sessionId }) => sessionId === 'B'
+        ? pending.promise : { ok: true, value: { suggestions: [text] } },
+    } },
+  })
+  const { component } = slots.get('conversation.input.dock#oh-my-dsh.candidates')
+  const props = {
+    sessionId: 'A', useSession: select => select({}), useInput: select => select({}),
+    inputActions: { insertText: () => false, setDraft: () => assert.fail('不能覆盖输入框的新内容') },
+  }
+  const ui = await mount(component, props)
+  try {
+    assert.match(ui.container.textContent, /A 的第一轮/)
+    await ui.act(() => ui.container.querySelector('.dpc-chip').click())
+    await ui.update({ ...props, sessionId: 'B' })
+    assert.equal(ui.container.textContent, '')
+    text = 'A 的第二轮'
+    await ui.update(props)
+    await ui.act(() => pending.resolve({ ok: true, value: { suggestions: ['B 的迟到结果'] } }))
+    assert.equal(ui.container.querySelector('.dpc-chip').textContent, text)
+  } finally {
+    await ui.unmount()
+  }
+})
+
+test('设置只改变可写状态时所有开关能恢复，关闭期间不读取工作区', async () => {
+  const listeners = new Set()
+  const state = { status: 'loading', writable: false, value: { workspaceMove: { enabled: false } } }
+  const form = {
+    getSnapshot: () => state,
+    subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
+    mutate() { throw new Error('写入被拒绝') },
+  }
+  let calls = 0
+  const { slots } = await applyClient(loadClient(), {
+    configForms: { get: () => form },
+    remote: { ohMyDsh: { workspaces: async () => {
+      calls++
+      return { ok: true, value: { available: false, workspaces: [] } }
+    } } },
+  })
+  const { component, options } = slots.get('settings.section#oh-my-dsh')
+  const ui = await mount(component, options.inject())
+  const change = patch => ui.act(() => {
+    Object.assign(state, patch)
+    for (const listener of [...listeners]) listener()
+  })
+  try {
+    assert.match(ui.container.textContent, /正在读取设置/)
+    await change({ status: 'ready' })
+    assert.equal(ui.container.querySelectorAll('.omd-blockHead button:disabled').length, 8)
+    await change({ writable: true })
+    assert.equal(ui.container.querySelectorAll('.omd-blockHead button:disabled').length, 0)
+    assert.equal(calls, 0)
+    const toggle = ui.container.querySelector('[data-feature="workspaceMove"] button')
+    await ui.act(() => toggle.click())
+    assert.match(ui.container.textContent, /写入被拒绝/)
+    assert.equal(toggle.disabled, false)
+    await change({ value: { workspaceMove: { enabled: true } } })
+    assert.equal(calls, 1)
+    assert.match(ui.container.textContent, /没有提供工作区注册表/)
+    assert.doesNotMatch(ui.container.textContent, /还没有登记过工作区/)
+  } finally {
     await ui.unmount()
   }
 })

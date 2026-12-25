@@ -31,7 +31,7 @@
 
 `tools/migrate-profile.py <profile 目录>` 把旧 `peak-valley-model` 行换成 `oh-my-dsh`，把 `sessions`/`lastToggle` 搬进 `peakValley`，删掉废弃的 `timeline` 与旧 `enabled`，同时改写 profile `package.json` 的 `dependencies` 与 `dsh.profile.bundles`。字段对照见 [README 的迁移节](../README.md#从三个旧插件迁移)。
 
-注意：脚本头注释写了 `--dry-run`，但 `main()` 只读第一个参数，并不会跳过写入——运行前先备份 profile 的两个文件。脚本把依赖写成 `link:<本仓库路径>`，迁移后仍需重启 DSH 让新 bundle 行生效。
+先退出 DSH 并备份这两个文件。用 `python3 tools/migrate-profile.py <profile目录> --dry-run` 做只读预检，去掉末尾参数后才替换两份文件。支持旧 profile 顶层的 `peak-valley-model` 或 `dsh-peak-valley-model` 行、两空格缩进和布尔会话表。遇到独立的候选或历史配置行时需要手动迁移。脚本使用默认候选配置和 `link:<本仓库路径>`。第二次替换失败时会尝试恢复第一份，进程被强制终止时仍需用备份核对两份文件。迁移后重启 DSH。
 
 ## 工作区迁移与恢复
 
@@ -46,17 +46,17 @@
 
 有两种入口：把工作区拖到另一个工作区树下，或在侧栏工作区右键/⋯菜单选「移动到目标文件夹」并填写目标父目录与文件夹名。确认后迁移会**移动磁盘上的项目文件夹**：拖动入口的新路径是 `<目标工作区目录>/<源目录名>`，菜单入口就是表单拼出的完整路径（只改名字即重命名）。已登记子工作区按旧→新路径前缀一起改过去。它复用上一节的 DSH 会话日志内核和同一个 `~/.dsh/backups/workspace-move/` 备份根，额外改写 Codex 与 Claude Code 的路径：
 
-- DSH 的旧项目目录在 `~/.dsh/backups/workspace-move/<时间戳>/<旧目录的项目键>/...`（每个受影响工作区一份，共用同一个时间戳）；从已改到新路径的中间状态反向回滚时，使用 `<时间戳>-rollback/` 下的备份）。
+- DSH 的旧项目目录在 `~/.dsh/backups/workspace-move/<时间戳>/<旧目录的项目键>/...`（每个受影响工作区一份，共用同一个时间戳）。
 - Codex / Claude Code 的原始配置文件与 `sessions-index.json` 等改动过的文件在 `<时间戳>/harness-files/files/NNNN-<原文件名>`；被改名的 Claude 项目目录由事务在内存里记原名并与新名对应（新目录名就是新路径按 Claude 的编码规则算出的名字，旧路径见迁移弹窗记录），成功迁移后没有单独的改名清单文件。SQLite 的 `threads` / `project_roots` / 全局 `settings` 行是原地事务更新，并用注册的 SQL 逆操作回滚，没有整库文件副本。
 - 成功迁移后保留 `<时间戳>` 目录。要在事后人工恢复，先退出 DSH、Codex、Claude Code 并复制整个备份目录；DSH 旧日志按 `<旧项目键>` 搬回 `<会话根>/<旧项目键>/`，工作区记录 `path` 改回旧目录；Codex / Claude 的 JSON、TOML 原文件可从 `harness-files` 按原文件名取回，SQLite 行需按旧/新路径改回（`threads.cwd`、`project_roots.path`、`.codex-global-state.sqlite` 的 `settings.value` 内路径）。确认新目录可打开会话之前不要删备份。
-- 迁移失败时 Host 会按「项目文件夹搬回 → 深层项目反向搬回 → 已完成的 DSH 记录反向迁移 → `FileTransaction` 逆序恢复文件、Claude 项目目录改名反向、SQLite undo」处理。若结果消息里出现「回滚没有完全成功」，立即停止操作并保留 `<时间戳>` 与 `<时间戳>-rollback/` 两处备份；界面未继续提供的数据以宿主终端日志为准。
+- 迁移失败时 Host 先将项目文件夹搬回，随后按写入的逆序从备份恢复各项目和第三方配置。若提示回滚未完成，请立即停止使用相关工作区，保留 `<时间戳>/` 与 `<时间戳>-extra/` 的现有内容。外部文件或数据库行出现并发修改时，应先核对当前内容和备份，避免直接覆盖。
 - 目标与源不在同一文件系统时迁移会直接拒绝（`target-cross-device`），不复制后删源；先把项目文件夹放到目标磁盘上的临时位置，再从拖动或菜单入口重试。菜单入口的目标父目录必须已存在，完整目标路径必须尚不存在；只改「文件夹名称」就是重命名。源子树里没有独立工作区登记的更深项目目录会一起来搬（备份在 `<时间戳>-extra/`），无法确认归属的目录不会被改动。
-- 第三方 Harness 检测只覆盖已知的 Codex、Claude Code、OpenCode、Aider、Gemini CLI、Goose 进程，并在 cwd 落入源子树（或 cwd 取不到但命令行明确提到源路径）时才阻塞。检测依赖操作系统进程列表；读不到时界面会提示自行确认，不会声称检查通过。OpenCode 等其它 Harness 只做运行检测，路径设置目前只自动改写 Codex 与 Claude Code。迁移前手动关闭相关工具，并从弹窗点「重新检测」。
+- 第三方 Harness 检测只覆盖已知的 Codex、Claude Code、OpenCode、Aider、Gemini CLI、Goose 进程，并在 cwd 落入源子树（或 cwd 取不到但命令行明确提到源路径）时才阻塞。Windows 无法获得当前工作目录时，会保守地拦截已识别的第三方进程。检测依赖操作系统进程列表，读不到时界面会提示自行确认，不会声称检查通过。OpenCode 等其它 Harness 只做运行检测，路径设置目前只自动改写 Codex 与 Claude Code。迁移前手动关闭相关工具，并从弹窗点「重新检测」。
 - 成功迁移后重启 DSH（`reindexed: false` 时必须），重新打开 Codex / Claude Code 让它们读取新路径。`target-owned` / `harness-conflict` / `target-exists` 等拒绝都会在预览里先报出，不会先动文件；不自动覆盖同名目标，也不把两棵目标树合并。
 
 ## 日志与监控
 
-没有独立监控。可用线索：DSH Host 终端输出（`ctx.logger` 的 warn/info，候选失败会打 `candidates failed: …`）、设置页的 `debug` 开关（把候选请求的用量与原始输出打到 Host 终端）、浏览器开发者工具的 console（`[oh-my-dsh] request failed`）。会话与附件在 `~/.dsh/` 下，日志目录是 `~/.dsh/logs/`。
+没有独立监控。可用线索：DSH Host 终端输出（`ctx.logger` 的 warn/info，候选失败会打 `candidates failed: …`）、候选配置的静态 `debug` 开关（把候选请求的用量与原始输出打到 Host 终端）、浏览器开发者工具的 console（`[oh-my-dsh] request failed`）。会话与附件在 `~/.dsh/` 下，日志目录是 `~/.dsh/logs/`。
 
 ## 故障排查
 
@@ -105,7 +105,6 @@
 - npm 包名冲突如何处理：改名、继续只在自建索引分发，还是向 npm 申请？
 - 是否给 `package.json` 的 `files` 加上 `docs/`（当前不含，将来发布 npm 时文档不会随包走）。
 - profile 里累积的会话级峰谷开关是否需要清理：合并提交称当时迁移了 91 个，2026-11-14 观察到 101 个。
-- `tools/migrate-profile.py` 的 `--dry-run` 是补实现还是从注释里删掉。
 - 工作区迁移只改日志头与记录；已有 `workspace-root/change`（worktree、`cd`）的会话在旧目录仍存在时可能继续使用旧路径。是否提示或作出单独处理尚未决定。
 
 ## 不写在本文档的内容

@@ -111,14 +111,20 @@ window.__ModuleLoader__.load({
     //#region Remote spec（与 Host 的 lib/remote.js 一致）
     const CANDIDATES_REQUEST_JSON = {
       type: 'object',
-      properties: { sessionId: { type: 'string', description: '刚刚结束一个回合的会话。' } },
+      properties: {
+        sessionId: { type: 'string', description: '刚刚结束一个回合的会话。' },
+      },
       required: ['sessionId'],
     }
     const CANDIDATES_RESULT_JSON = {
       type: 'object',
       properties: {
-        suggestions: { type: 'array', items: { type: 'string' } },
-        reason: { type: 'string' },
+        suggestions: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '按推荐顺序排列的下一条提示词候选；没有可推荐的时为空数组。',
+        },
+        reason: { type: 'string', description: '为什么给出这些候选，或为什么没有候选。' },
       },
       required: ['suggestions', 'reason'],
     }
@@ -160,24 +166,33 @@ window.__ModuleLoader__.load({
       type: 'object',
       properties: {
         ok: { type: 'boolean', description: '是否完成迁移。' },
-        code: { type: 'string' },
-        message: { type: 'string' },
+        code: { type: 'string', description: '失败原因码：disabled、unavailable、unknown-workspace、target-missing、target-relative、target-not-directory、target-same、target-owned、live-sessions、io。' },
+        message: { type: 'string', description: '失败说明，或成功时的补充信息。' },
         workspaceId: { type: 'string' },
         title: { type: 'string' },
-        fromPath: { type: 'string' },
-        toPath: { type: 'string' },
-        moved: { type: 'array', items: { type: 'string' } },
+        fromPath: { type: 'string', description: '迁移前的目录。' },
+        toPath: { type: 'string', description: '迁移后的目录。' },
+        moved: { type: 'array', items: { type: 'string' }, description: '已迁移的会话 id。' },
         skipped: {
           type: 'array',
+          description: '没有迁移的会话；目前只有目标目录已有同 id 会话这一种情况。',
           items: {
             type: 'object',
-            properties: { id: { type: 'string' }, reason: { type: 'string' } },
+            properties: {
+              id: { type: 'string' },
+              reason: { type: 'string' },
+            },
             required: ['id', 'reason'],
           },
         },
-        bytes: { type: 'number' },
-        backupDir: { type: 'string' },
-        reindexed: { type: 'boolean' },
+        bytes: { type: 'number', description: '迁移的日志字节数。' },
+        backupDir: { type: 'string', description: '旧日志的备份目录。' },
+        reindexed: { type: 'boolean', description: '宿主内存索引是否已对齐；false 表示需要重启 DSH 完成索引重建。' },
+        resident: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '迁走时只被加载、没跑回合的会话 id。它们的写句柄还指着旧目录，重启 DSH 之前在这些会话里发消息会写不进日志。',
+        },
       },
       required: ['ok'],
     }
@@ -273,6 +288,11 @@ window.__ModuleLoader__.load({
         bytes: { type: 'number' },
         backupDir: { type: 'string' },
         reindexed: { type: 'boolean' },
+        resident: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '迁走时只被加载、没跑回合的 DSH 会话 id；重启 DSH 之前在这些会话里发消息会写不进日志。',
+        },
       },
       required: ['ok'],
     }
@@ -549,7 +569,7 @@ window.__ModuleLoader__.load({
     }, z)
     //#endregion
 
-    //#region 配置：三段一张表单，读写都按 `config.<段名>` 走
+    //#region 配置：各段共用一张表单，读写都按 `config.<段名>` 走
     /**
      * 取本插件的配置表单；宿主没挂 configForms 时返回 undefined。
      * @param ctx 浏览器侧上下文。
@@ -582,8 +602,8 @@ window.__ModuleLoader__.load({
      * @param key 段名。
      */
     function sectionEnabled(form, key) {
-      if (form === undefined) return true
-      return readSection(form, key).enabled !== false
+      const snapshot = form?.getSnapshot?.()
+      return snapshot?.status !== 'loading' && plain(snapshot?.value?.[key]?.enabled) !== false
     }
 
     /**
@@ -596,11 +616,11 @@ window.__ModuleLoader__.load({
      * @param patch 只带要改的字段。
      * @returns 宿主是否接受。
      */
-    function writeSection(form, key, patch) {
-      if (form === undefined || typeof form.mutate !== 'function') return Promise.resolve(false)
+    async function writeSection(form, key, patch) {
+      if (typeof form?.mutate !== 'function') return false
       const ops = Object.entries(patch).map(([field, value]) => ({ op: 'set', path: [key, field], value }))
-      if (ops.length === 0) return Promise.resolve(true)
-      return Promise.resolve(form.mutate(ops))
+      if (ops.length === 0) return true
+      return form.mutate(ops)
     }
 
     /**
@@ -622,6 +642,14 @@ window.__ModuleLoader__.load({
     }
     //#endregion
 
+
+    function useSavedTimeout(saved, setSaved) {
+      React.useEffect(() => {
+        if (!saved) return
+        const timer = setTimeout(() => setSaved(false), 1500)
+        return () => clearTimeout(timer)
+      }, [saved, setSaved])
+    }
 
     const PRIMITIVES = (() => {
       try {
@@ -906,10 +934,10 @@ window.__ModuleLoader__.load({
 .omd-switch:focus-visible{box-shadow:0 0 0 2px var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary))}
 .omd-switch:disabled{opacity:.55;cursor:default}
 .omd-switch[data-on="true"]{color:var(--dsw-alias-label-primary)}
-.omd-switchTrack{position:relative;display:inline-block;flex:none;width:26px;height:15px;border-radius:999px;background:var(--dsw-alias-state-idle-primary);transition:background .15s ease}
+.omd-switchTrack{position:relative;display:inline-block;flex:none;width:26px;height:15px;border-radius:999px;background:var(--dsw-alias-state-idle-primary,#8b909a);transition:background .15s ease}
 .omd-switch[data-on="true"] .omd-switchTrack{background:var(--dsw-alias-state-success-primary)}
 .omd-switch[data-busy="true"] .omd-switchTrack{background:var(--dsw-alias-state-warn-primary)}
-.omd-switchThumb{position:absolute;top:2px;left:2px;width:11px;height:11px;border-radius:50%;background:var(--dsw-alias-bg-base);transition:transform .15s ease}
+.omd-switchThumb{position:absolute;top:2px;left:2px;width:11px;height:11px;border-radius:50%;background:var(--dsw-alias-bg-base,#fff);transition:transform .15s ease}
 .omd-switch[data-on="true"] .omd-switchThumb{transform:translateX(11px)}
 .omd-switchText{display:inline-flex;align-items:baseline;gap:5px;min-width:0}
 .omd-switchLabel{font-size:13px;line-height:20px}
@@ -928,26 +956,26 @@ window.__ModuleLoader__.load({
  * 唯一必须由调用方提供的是 position:fixed：MenuSurface 自身是 relative
  * （官方模型菜单的样式里同样自己声明了 fixed）。
  */
-.pvm-panel{box-sizing:border-box;position:fixed;width:min(420px,calc(100vw - 32px));padding:12px 14px;z-index:1100;color:var(--dsw-alias-label-primary);display:flex;flex-direction:column}
+.pvm-panel{box-sizing:border-box;position:fixed;width:min(420px,calc(100vw - 32px));max-height:calc(100dvh - 32px);padding:12px 14px;z-index:1100;color:var(--dsw-alias-label-primary);display:flex;flex-direction:column}
 .pvm-panelFallback{background:var(--dsw-menu-surface-fill,var(--dsw-alias-bg-layer-2));box-shadow:var(--dsw-elevation-prominent,0 4px 16px rgba(0,0,0,.18));backdrop-filter:var(--dsw-menu-backdrop-filter,none);border-radius:var(--dsw-radius-lg)}
-.pvm-panelBody{max-height:min(64vh,520px);overflow:auto;overscroll-behavior:contain;flex-direction:column;display:flex;gap:10px;margin-top:8px}
+.pvm-panelBody{min-height:0;max-height:min(64vh,520px);overflow:auto;overscroll-behavior:contain;flex-direction:column;display:flex;gap:10px;margin-top:8px}
 .pvm-panelHead{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:2px}
 .pvm-panelTitle{color:var(--dsw-alias-label-primary);font-size:13px;font-weight:600;line-height:20px}
 .pvm-iconButton{box-sizing:border-box;border:none;outline:none;background:0 0;cursor:pointer;flex:none;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:var(--dsw-radius-sm);color:var(--dsw-alias-label-caption);padding:0}
 .pvm-iconButton:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
 .pvm-iconButton:focus-visible{box-shadow:0 0 0 2px var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary))}
 .pvm-errorDot{position:absolute;top:1px;right:1px;width:5px;height:5px;border-radius:50%;background:var(--dsw-alias-state-error-primary)}
-.pvm-section{max-width:720px;color:var(--dsw-alias-label-primary);flex-direction:column;gap:12px;display:flex}
+.pvm-section{container-type:inline-size;flex:none;overflow-wrap:anywhere;max-width:720px;color:var(--dsw-alias-label-primary);flex-direction:column;gap:12px;display:flex}
 .pvm-heading{margin:0;font-size:18px;font-weight:600;line-height:26px}
 .pvm-intro{color:var(--dsw-alias-label-tertiary);margin:0;font-size:13px;line-height:20px}
 .pvm-row{border-bottom:.5px solid var(--dsw-alias-border-l2);align-items:center;gap:16px;padding:14px 0;display:flex}
 .pvm-rowText{flex-direction:column;flex:1;gap:3px;min-width:0;display:flex}
 .pvm-rowTitle{color:var(--dsw-alias-label-primary);font-size:14px;line-height:22px}
 .pvm-rowHint{color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}
-.pvm-value{color:var(--dsw-alias-label-secondary);font-family:var(--ds-font-family-code);font-size:12px;line-height:18px;word-break:break-all}
+.pvm-value{color:var(--dsw-alias-label-secondary);font-family:var(--ds-font-family-code);font-size:12px;line-height:18px;overflow-wrap:anywhere}
 .pvm-error{color:var(--dsw-alias-state-error-primary);margin:0;font-size:12px;line-height:18px}
 .pvm-ok{color:var(--dsw-alias-state-success-primary);margin:0;font-size:12px;line-height:18px}
-.pvm-badge{border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-xs);color:var(--dsw-alias-label-secondary);flex:none;padding:1px 6px;font-size:11px;line-height:16px}
+.pvm-badge{box-sizing:border-box;max-width:100%;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-xs);color:var(--dsw-alias-label-secondary);flex:none;padding:1px 6px;font-size:11px;line-height:16px}
 .pvm-field{border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-2);flex-direction:column;gap:8px;padding:10px 12px;display:flex}
 .pvm-fieldHead{color:var(--dsw-alias-label-primary);font-size:13px;font-weight:500;line-height:20px;display:flex;align-items:center;gap:8px}
 .pvm-inputs{grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);gap:8px;display:grid}
@@ -984,12 +1012,13 @@ window.__ModuleLoader__.load({
 @keyframes omd-wsSpin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion: reduce){.omd-wsSpinner{animation:none}}
 /* 工作区文件夹迁移：拖动提示、菜单表单、确认/错误对话框。 */
-.omd-wtHint{position:fixed;left:50%;bottom:28px;z-index:1200;transform:translateX(-50%);display:flex;align-items:center;gap:8px;max-width:min(720px,calc(100vw - 32px));padding:8px 14px;border:.5px solid var(--dsw-alias-border-l2);border-radius:999px;background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary);box-shadow:0 8px 24px rgba(0,0,0,.16);font-size:13px;line-height:20px;pointer-events:none;white-space:nowrap}
+.omd-wtHint{box-sizing:border-box;position:fixed;left:50%;bottom:max(28px,env(safe-area-inset-bottom));z-index:1200;transform:translateX(-50%);display:flex;align-items:center;gap:8px;max-width:min(720px,calc(100vw - 32px));padding:8px 14px;border:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary);box-shadow:0 8px 24px rgba(0,0,0,.16);font-size:13px;line-height:20px;pointer-events:none;width:max-content;overflow-wrap:anywhere;border-radius:14px}
 .omd-wtHint[data-tone="warn"]{color:var(--dsw-alias-state-warn-primary);border-color:var(--dsw-alias-state-warn-primary)}
 .omd-wtHintText{overflow:hidden;text-overflow:ellipsis}
 .omd-wtTarget{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-2px;border-radius:var(--dsw-radius-sm)}
-.omd-wtBackdrop{position:fixed;inset:0;z-index:1300;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(0,0,0,.36)}
-.omd-wtDialog{box-sizing:border-box;width:min(580px,100%);max-height:calc(100vh - 48px);overflow:auto;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-lg,14px);background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary);box-shadow:0 18px 60px rgba(0,0,0,.24);padding:20px 22px}
+.omd-wtBackdrop{position:fixed;inset:0;z-index:1300;display:flex;align-items:center;justify-content:center;box-sizing:border-box;height:100dvh;background:rgba(0,0,0,.36);
+  --edge:clamp(12px,4vw,24px);padding:max(var(--edge),env(safe-area-inset-top)) max(var(--edge),env(safe-area-inset-right)) max(var(--edge),env(safe-area-inset-bottom)) max(var(--edge),env(safe-area-inset-left))}
+.omd-wtDialog{box-sizing:border-box;width:min(580px,100%);max-height:100%;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-lg,14px);background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary);box-shadow:0 18px 60px rgba(0,0,0,.24);padding:clamp(14px,4vw,22px)}
 .omd-wtTitle{margin:0 0 8px;font-size:16px;line-height:24px;font-weight:600}
 .omd-wtText{margin:0 0 8px;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:20px}
 .omd-wtPath{display:block;margin:4px 0 8px;padding:8px 10px;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font-family:var(--ds-font-family-code,monospace);font-size:12px;line-height:18px;word-break:break-all}
@@ -1005,9 +1034,10 @@ window.__ModuleLoader__.load({
 .omd-wtField{display:flex;flex-direction:column;gap:4px;margin:10px 0}
 .omd-wtLabel{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}
 .omd-wtFieldLine{display:flex;gap:8px;align-items:center}
-.omd-wtInput{box-sizing:border-box;flex:1;min-width:0;height:32px;padding:0 10px;border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px}
+.omd-wtInput{box-sizing:border-box;flex:1 0 auto;width:0;min-width:0;height:32px;padding:0 10px;border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px}
+.omd-wtField>.omd-wtInput{flex:none;width:100%}
 .omd-wtInput:focus{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-1px}
-.omd-wtActions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+.omd-wtActions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:16px}
 .omd-wtMeta{margin:0 0 4px;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}
 `
 
@@ -1039,23 +1069,22 @@ window.__ModuleLoader__.load({
      * 顶层做这件事，而不是放进 apply：apply 的时机由插件的依赖激活顺序决定，
      * 一旦晚于首帧渲染，组件先以无样式状态出现。这里跟随宿主约定。
      */
-    function installStyles() {
+    function installStyles(styles) {
       if (typeof document === 'undefined') return
       const tagId = 'oh-my-dsh/client.css'
       const existing = document.querySelector(`style[data-plugin-css=${JSON.stringify(tagId)}]`)
       if (existing !== null) {
         // 浏览器半边会被 HMR 原地重载：样式标签还在，内容要跟上新模块。
-        if (existing.textContent !== CSS) existing.textContent = CSS
+        if (existing.textContent !== styles) existing.textContent = styles
         return
       }
       const tag = document.createElement('style')
       tag.dataset.plugin = PACKAGE
       tag.dataset.pluginCss = tagId
-      tag.textContent = CSS
+      tag.textContent = styles
       document.head.appendChild(tag)
     }
 
-    installStyles()
 
     /**
      * 胶囊开关：一条圆角轨道，里面一枚圆钮，右侧跟一句状态文案。
@@ -1162,37 +1191,30 @@ window.__ModuleLoader__.load({
         const value = readSection(form, 'peakValley')
         const sessions = value.sessions !== null && typeof value.sessions === 'object' ? value.sessions : {}
         return {
-          enabled: value.enabled !== false,
+          enabled: snapshot?.status !== 'loading' && value.enabled !== false,
           sessions,
           lastToggle: value.lastToggle ?? { on: false, at: 0 },
           timeZone: value.timeZone ?? TIME_ZONE,
           peakWindows: Array.isArray(value.peakWindows) ? value.peakWindows : FALLBACK_WINDOWS,
           offPeakRoute: value.offPeakRoute ?? { provider: 'deepseek-account', model: 'deepseek-flash' },
-          writable: form !== undefined && snapshot?.writable !== false,
+          writable: snapshot?.status === 'ready' && snapshot.writable === true && typeof form?.mutate === 'function',
         }
       }
 
       /**
        * 切换某个会话的峰谷动态。
        *
-       * 只写 `sessions`：打开即记键，关闭即删键。没有「全局默认值」这种东西，
-       * 所以一次操作不可能波及别的会话。
+       * 打开即记键，关闭即删键。两种操作都同时更新后续新会话的继承设置。
        */
-      const setSessionEnabled = (form, sessionId, next) => {
-        if (form === undefined || sessionId === undefined) return Promise.resolve(false)
+      const setSessionEnabled = async (form, sessionId, next) => {
         const state = readState(form)
+        if (!state.writable || !state.enabled || !sessionId) return false
         const sessions = { ...state.sessions }
         if (next) sessions[sessionId] = true
         else delete sessions[sessionId]
         // 同时记下「最近一次动作」：之后新建的会话用它做初始状态。
         // 已有会话不受影响 —— 那要靠会话创建时间与 at 比较，宿主才判断得了。
-        const lastToggle = { on: next, at: Date.now() }
-        const ops = [
-          { op: 'set', path: ['peakValley', 'sessions'], value: sessions },
-          { op: 'set', path: ['peakValley', 'lastToggle'], value: lastToggle },
-        ]
-        if (typeof form.mutate !== 'function') return Promise.resolve(false)
-        return Promise.resolve(form.mutate(ops))
+        return writeSection(form, 'peakValley', { sessions, lastToggle: { on: next, at: Date.now() } })
       }
 
       /**
@@ -1203,15 +1225,7 @@ window.__ModuleLoader__.load({
        * @param patch 只带需要改的字段。
        * @returns 宿主是否接受。
        */
-      const saveRoutes = (form, patch) => {
-        if (form === undefined || typeof form.mutate !== 'function') return Promise.resolve(false)
-        const ops = []
-        if (patch.timeZone !== undefined) ops.push({ op: 'set', path: ['peakValley', 'timeZone'], value: patch.timeZone })
-        if (patch.peakWindows !== undefined) ops.push({ op: 'set', path: ['peakValley', 'peakWindows'], value: patch.peakWindows })
-        if (patch.offPeakRoute !== undefined) ops.push({ op: 'set', path: ['peakValley', 'offPeakRoute'], value: patch.offPeakRoute })
-        if (ops.length === 0) return Promise.resolve(true)
-        return Promise.resolve(form.mutate(ops))
-      }
+      const saveRoutes = (form, patch) => writeSection(form, 'peakValley', patch)
 
       /**
        * 清掉所有「按会话覆盖」，让每个会话都回到默认值。
@@ -1220,7 +1234,12 @@ window.__ModuleLoader__.load({
        */
       const clearSessions = (form) => {
         if (form === undefined || typeof form.mutate !== 'function') return Promise.resolve(false)
-        return Promise.resolve(form.mutate([{ op: 'set', path: ['peakValley', 'sessions'], value: {} }]))
+        // 将继承起点推到清空时，防止旧会话在下次巡检时再次继承「开」。
+        const { lastToggle } = readState(form)
+        return writeSection(form, 'peakValley', {
+          sessions: {},
+          ...(lastToggle.on ? { lastToggle: { on: true, at: Date.now() } } : {}),
+        })
       }
 
       /**
@@ -1233,8 +1252,6 @@ window.__ModuleLoader__.load({
         return {
           form,
           readState: () => readState(form),
-          // 设置页改的是「新会话的默认值」，不动任何既有会话。
-          setEnabled: (next) => setSessionEnabled(form, undefined, next),
           // 整个功能的开关：关掉后宿主不再改动任何会话的模型位。
           setFeatureEnabled: (next) => writeSection(form, 'peakValley', { enabled: next }),
           saveRoutes: (patch) => saveRoutes(form, patch),
@@ -1287,7 +1304,13 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = React.useState(false)
       const [error, setError] = React.useState(null)
       // 齿轮弹出一个「宿主同款」浮层：portal 到 body，避免被输入框裁切。
-      const [showPanel, setShowPanel] = React.useState(false)
+      const state = readState()
+      const [panelSession, setPanelSession] = React.useState(null)
+      const showPanel = state.enabled && panelSession !== null && panelSession === sessionId
+      const setShowPanel = open => setPanelSession(open ? sessionId : null)
+      React.useEffect(() => {
+        if (!state.enabled || panelSession !== sessionId) setPanelSession(null)
+      }, [state.enabled, sessionId, panelSession])
       const [panelPos, setPanelPos] = React.useState(null)
       const rootRef = React.useRef(null)
       const panelRef = React.useRef(null)
@@ -1301,7 +1324,10 @@ window.__ModuleLoader__.load({
           setShowPanel(false)
         }
         const onKey = (event) => {
-          if (event.key === 'Escape') setShowPanel(false)
+          if (event.key === 'Escape' && !event.isComposing) {
+            setShowPanel(false)
+            rootRef.current?.querySelector('.pvm-gear')?.focus()
+          }
         }
         document.addEventListener('mousedown', onDown)
         document.addEventListener('keydown', onKey)
@@ -1314,13 +1340,13 @@ window.__ModuleLoader__.load({
 
       // 跨时段后时段标签要跟着变：15 秒一跳，开销可忽略。
       React.useEffect(() => {
+        if (!state.enabled) return undefined
         const timer = setInterval(() => setTick((value) => value + 1), 15000)
         return () => clearInterval(timer)
-      }, [])
+      }, [state.enabled])
 
       // 配置快照只用于触发重渲染；真值从同一份表单读，避免两处口径不一致。
       void configSnapshot
-      const state = readState()
       const on = sessionOn(state, sessionId)
 
       // 当前命中的时段（没有命中就走窗口外路由）。
@@ -1355,7 +1381,7 @@ window.__ModuleLoader__.load({
       const toggle = h(CapsuleSwitch, {
         on,
         busy,
-        disabled: busy,
+        disabled: busy || !state.writable || !sessionId,
         label: busy ? t('chipBusy') : error !== null ? t('chipFailedShort') : label,
         error: error !== null,
         title,
@@ -1376,7 +1402,7 @@ window.__ModuleLoader__.load({
         {
           type: 'button',
           className: 'pvm-iconButton pvm-gear',
-          onClick: () => setShowPanel((value) => !value),
+          onClick: () => setShowPanel(!showPanel),
           'aria-expanded': showPanel,
           'aria-haspopup': 'dialog',
           title: t('openSettings'),
@@ -1399,11 +1425,12 @@ window.__ModuleLoader__.load({
           const height = panelRef.current?.offsetHeight ?? 0
           let left = rect.right - width
           let top = rect.top - 8 - height
-          if (width > 0) left = Math.min(Math.max(left, MARGIN), window.innerWidth - width - MARGIN)
-          if (height > 0) top = Math.min(Math.max(top, MARGIN), window.innerHeight - height - MARGIN)
+          if (width > 0) left = Math.max(MARGIN, Math.min(left, window.innerWidth - width - MARGIN))
+          if (height > 0) top = Math.max(MARGIN, Math.min(top, window.innerHeight - height - MARGIN))
           setPanelPos({ left, top })
         }
         place()
+        panelRef.current?.querySelector('button')?.focus({ preventScroll: true })
         window.addEventListener('scroll', place, true)
         window.addEventListener('resize', place)
         let observer
@@ -1481,7 +1508,7 @@ window.__ModuleLoader__.load({
     }
 
     /** 设置页：默认开关 + 时段表（时间 + 模型）+ 窗口外路由 + 时区 + 覆盖清理。 */
-    function PeakValleySettings({ form, readState, setEnabled, setFeatureEnabled, saveRoutes, clearSessions, loadCatalog, t, compact = false, embedded = false }) {
+    function PeakValleySettings({ form, readState, setFeatureEnabled, saveRoutes, clearSessions, loadCatalog, t, compact = false, embedded = false }) {
       const [state, setState] = React.useState(() => readState())
       const [draft, setDraft] = React.useState(() => draftOf(readState()))
       const [busy, setBusy] = React.useState(false)
@@ -1492,7 +1519,7 @@ window.__ModuleLoader__.load({
 
       // 载入宿主模型目录，供 provider / model 下拉使用。
       React.useEffect(() => {
-        if (typeof loadCatalog !== 'function') return undefined
+        if (!state.enabled || typeof loadCatalog !== 'function') return undefined
         let live = true
         loadCatalog()
           .then((catalog) => {
@@ -1502,7 +1529,7 @@ window.__ModuleLoader__.load({
         return () => {
           live = false
         }
-      }, [])
+      }, [state.enabled, loadCatalog])
 
       // 配置在别处被改（含胶囊）时同步显示值与草稿。
       React.useEffect(() => {
@@ -1513,7 +1540,7 @@ window.__ModuleLoader__.load({
           // 写入还没落地时，快照里还是旧值；此时覆盖草稿会让用户刚改的选择跳回去。
           if (pendingWrites.current === 0) setDraft(draftOf(next))
         })
-      }, [])
+      }, [form])
 
       const writable = state.writable
       const hit = windowAt(state.peakWindows, new Date(), state.timeZone ?? TIME_ZONE)
@@ -1523,8 +1550,7 @@ window.__ModuleLoader__.load({
       const enabledCount = Object.values(state.sessions ?? {}).filter((value) => value === true).length
 
       /** 保存提示只闪一下，不打断编辑。 */
-      const flashTimer = React.useRef(undefined)
-      React.useEffect(() => () => clearTimeout(flashTimer.current), [])
+      useSavedTimeout(saved, setSaved)
       /** 写入串行化：保证连点两次时，后一次基于前一次的结果，不会互相覆盖。 */
       const queue = React.useRef(Promise.resolve())
       /** 正在写入的次数：>0 时不要用配置快照覆盖用户刚做的选择。 */
@@ -1547,6 +1573,7 @@ window.__ModuleLoader__.load({
           return
         }
         setError(null)
+        setSaved(false)
         if (!writable) return
         pendingWrites.current += 1
         queue.current = queue.current
@@ -1554,11 +1581,10 @@ window.__ModuleLoader__.load({
           .then((accepted) => {
             if (accepted === false) throw new Error(t('notConfigurable'))
             setSaved(true)
-            clearTimeout(flashTimer.current)
-            flashTimer.current = setTimeout(() => setSaved(false), 1500)
             setState(readState())
           })
           .catch((failure) => {
+            if (pendingWrites.current === 1) setDraft(draftOf(readState()))
             setError(format(t('saveFailed'), { error: failure?.message ?? String(failure) }))
           })
           .finally(() => {
@@ -1648,7 +1674,7 @@ window.__ModuleLoader__.load({
         setBusy(true)
         setError(null)
         setSaved(false)
-        Promise.resolve(operation())
+        Promise.resolve().then(operation)
           .then((accepted) => {
             if (accepted === false) throw new Error(label)
             setSaved(true)
@@ -1713,7 +1739,7 @@ window.__ModuleLoader__.load({
 
         return h(
           'div',
-          { className: 'pvm-inputs' },
+          { className: 'pvm-inputs pvm-route' },
           h(
             'label',
             { className: 'pvm-selectWrap' },
@@ -1723,6 +1749,7 @@ window.__ModuleLoader__.load({
               {
                 className: 'pvm-select',
                 value: value.provider,
+                title: value.provider,
                 disabled: !writable || busy,
                 onChange: (event) => {
                   const provider = event.target.value
@@ -1745,11 +1772,12 @@ window.__ModuleLoader__.load({
               {
                 className: 'pvm-select',
                 value: value.model,
+                title: value.model,
                 disabled: !writable || busy || modelOptions.length === 0,
                 onChange: (event) => onChange({ provider: value.provider, model: event.target.value }),
               },
               value.model === '' ? h('option', { value: '' }, t('modelLabel')) : null,
-              modelOptions.map((id) => h('option', { key: id, value: id }, `${modelName(id)} · ${id}`)),
+              modelOptions.map((id) => h('option', { key: id, value: id }, modelName(id) === id ? id : `${modelName(id)} · ${id}`)),
             ),
           ),
         )
@@ -1931,14 +1959,13 @@ window.__ModuleLoader__.load({
     }
 
 
-    /** 每个 Session 最近一次候选，切换会话再回来时不必重新生成。 */
-    const bySession = new Map()
-
     const CANDIDATES_NS = 'oh-my-dsh.candidates'
     const candidatesZh = {
       'hint.acceptFirst': '采纳这条候选',
       'hint.dismiss': '关闭本次候选',
       'hint.group': '提示词候选',
+      'hint.failed': '请求失败：{error}',
+      'hint.empty': '本轮未生成：{reason}',
       'settings.title': '输入框候选',
       'settings.enabled': '功能开关',
       'settings.enabledHint': '关掉后不再生成候选，输入框上方的这一行也不会出现。',
@@ -1960,6 +1987,8 @@ window.__ModuleLoader__.load({
       'hint.acceptFirst': 'Accept this candidate',
       'hint.dismiss': 'Dismiss these candidates',
       'hint.group': 'Prompt candidates',
+      'hint.failed': 'Request failed: {error}',
+      'hint.empty': 'No suggestions this turn: {reason}',
       'settings.title': 'Prompt candidates',
       'settings.enabled': 'Feature switch',
       'settings.enabledHint': 'When off, no candidates are generated and the row above the composer stays hidden.',
@@ -1979,7 +2008,7 @@ window.__ModuleLoader__.load({
     }
 
     // 与「目标」横条同一套视觉：菜单底色 + 面板阴影 + 36px 圆角条，停靠在输入框上方。
-    const STYLE = `
+    const SURFACE_CSS = `
 .dpc-dock{box-sizing:border-box;width:calc(100% - var(--dsh-composer-side-clearance) * 2 - var(--dsh-composer-dock-inset) * 4);margin:0 auto}
 .dpc-bar{isolation:isolate;box-sizing:border-box;width:100%;max-width:calc(var(--dsh-composer-card-max-width) - var(--dsh-composer-dock-inset) * 4);
   height:36px;border-radius:var(--dsw-radius-md);box-shadow:var(--dsw-elevation-panel);
@@ -2008,7 +2037,7 @@ window.__ModuleLoader__.load({
   color:var(--dsw-alias-label-primary)}
 .omd-setIntro{margin:0;font-size:13px;line-height:20px;color:var(--dsw-alias-label-tertiary)}
 /* 合并后的 OhMyDSH 设置页：一个标题 + 每个功能一个可折叠板块。 */
-.omd-page{box-sizing:border-box;max-width:720px;display:flex;flex-direction:column;gap:14px;
+.omd-page{container-type:inline-size;overflow-wrap:anywhere;box-sizing:border-box;width:100%;min-width:0;max-width:720px;display:flex;flex-direction:column;gap:14px;
   color:var(--dsw-alias-label-primary)}
 .omd-pageTitle{margin:0;font-size:18px;font-weight:600;line-height:26px}
 .omd-pageIntro{margin:0;font-size:13px;line-height:20px;color:var(--dsw-alias-label-tertiary)}
@@ -2020,10 +2049,10 @@ window.__ModuleLoader__.load({
 .omd-blockHint{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
 .omd-blockError{font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary)}
 /* 关掉的功能只留板块头（开关还在），正文用 grid 行高折叠，展开/收起都有过渡。 */
-.omd-blockBody{display:grid;grid-template-rows:1fr;transition:grid-template-rows .2s ease}
+.omd-blockBody{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:1fr;transition:grid-template-rows .2s ease}
 .omd-block[data-open="false"] .omd-blockBody{grid-template-rows:0fr}
 .omd-blockClip{min-height:0;overflow:hidden}
-.omd-blockContent{padding:0 16px 6px}
+.omd-blockContent{padding:0 16px 14px}
 .omd-blockContent .omd-setRow:last-child,.omd-blockContent .pvm-row:last-child{border-bottom:0}
 @media (prefers-reduced-motion:reduce){.omd-blockBody{transition:none}}
 .omd-setRow{display:flex;align-items:center;gap:16px;padding:14px 0;
@@ -2058,16 +2087,16 @@ window.__ModuleLoader__.load({
 .omd-wsText{display:flex;flex-direction:column;flex:1;gap:2px;min-width:0}
 .omd-wsTitle{font-size:13px;font-weight:600;line-height:20px}
 .omd-wsPath{display:block;font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:12px;
-  line-height:18px;color:var(--dsw-alias-label-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  line-height:18px;color:var(--dsw-alias-label-secondary);white-space:normal;overflow-wrap:anywhere}
 .omd-wsMeta{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
 .omd-wsForm{display:flex;flex-direction:column;gap:8px;padding:10px 12px 12px;border-top:.5px solid var(--dsw-alias-border-l2)}
 .omd-wsLabel{font-size:12px;font-weight:500;line-height:18px;color:var(--dsw-alias-label-secondary)}
 .omd-wsField{display:flex;align-items:center;gap:8px}
 .omd-wsInput{flex:1;width:auto;min-width:0;height:30px}
-.omd-wsFormActions{display:flex;justify-content:flex-end;gap:8px}
-.omd-btn{box-sizing:border-box;height:28px;padding:0 12px;font:inherit;font-size:12px;line-height:18px;
+.omd-wsFormActions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
+.omd-btn{box-sizing:border-box;min-height:30px;max-width:100%;padding:0 12px;font:inherit;font-size:12px;line-height:18px;
   border-radius:var(--dsw-radius-sm,6px);border:.5px solid var(--dsw-alias-border-l4);
-  background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);cursor:pointer;white-space:nowrap}
+  background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);cursor:pointer;overflow-wrap:anywhere}
 .omd-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
 .omd-btn:disabled{opacity:.5;cursor:default}
 .omd-btn:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}
@@ -2095,9 +2124,23 @@ window.__ModuleLoader__.load({
 .omd-drop[data-level="ok"]{color:var(--dsw-alias-label-secondary)}
 .omd-drop[data-level="error"]{color:var(--dsw-alias-state-error-primary)}
 .omd-dropIcon{flex:none;opacity:.9}
-.omd-dropText{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.omd-dropText{min-width:0;overflow-wrap:anywhere}
+@container (max-width:440px){
+  .pvm-row,.omd-wsHead,.omd-setRow{flex-direction:column;align-items:stretch;gap:8px}
+  .pvm-rowText,.omd-wsText,.omd-setText{flex:auto}
+  .pvm-row>:last-child,.omd-wsHead>.omd-btn,.omd-setRow>:last-child{align-self:flex-start}
+  .pvm-route{grid-template-columns:minmax(0,1fr)}
+  .omd-wsField{flex-direction:column;align-items:stretch}
+  .omd-wsInput{flex:none;width:100%}
+  .omd-wsField>.omd-btn{align-self:flex-end}
+  .omd-blockHead{gap:8px}
+}
+@container (max-width:250px){.pvm-inputs{grid-template-columns:minmax(0,1fr)}}
 @keyframes omd-dropIn{from{opacity:0;transform:translateY(2px)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion:reduce){.omd-drop{animation:none}}`
+
+    // 菜单弹窗、拖动提示都能单独出现，不能依赖候选条或设置页顺带加载样式。
+    installStyles(CSS + SURFACE_CSS)
 
     function CloseIcon() {
       return h('svg', { viewBox: '0 0 16 16', width: 12, height: 12, 'aria-hidden': true },
@@ -2130,43 +2173,39 @@ window.__ModuleLoader__.load({
       // 槽位一般会注入 `t`；万一没有，退回自己绑定的同一个命名空间。
       const fallback = ctx.locale.bind(CANDIDATES_NS)
 
+      // 槽位可能原地切换会话，不能把上个会话的候选、错误或 Tab 操作交给新的输入框。
       function CandidateRow(props) {
+        return h(SessionCandidates, { ...props, key: props.sessionId })
+      }
+
+      function SessionCandidates(props) {
         const { sessionId, useSession, useInput, inputActions, configForm, t } = props
         const enabled = useSectionEnabled(configForm, 'candidates')
         const running = useSession(session => session?.running === true)
         const draftEmpty = useInput(input => (input?.draft ?? '') === '' && (input?.attachmentIds?.length ?? 0) === 0)
         const editable = useInput(input => input?.phase !== 'submitting' && input?.phase !== 'adjudicating')
         const tr = typeof t === 'function' ? t : fallback
-        const [items, setItems] = React.useState(() => bySession.get(sessionId) ?? null)
+        const [items, setItems] = React.useState(null)
         const [problem, setProblem] = React.useState(null)
-        const sawRunning = React.useRef(running)
         const root = React.useRef(null)
         const scroller = React.useRef(null)
 
         // 回合结束（running 由真变假）或刚打开会话时，向 Host 要一次候选。
         React.useEffect(() => {
-          // 功能关掉时不再发起请求，也不显示任何东西。
-          if (!enabled) {
-            bySession.delete(sessionId)
+          // 会话不在屏幕上时也可能完成新回合。只有 Host 知道日志序号，候选由它去重。
+          if (!enabled || running || !sessionId) {
             setItems(null)
             setProblem(null)
             return
           }
-          if (running) {
-            sawRunning.current = true
-            bySession.delete(sessionId)
-            setItems(null)
-            setProblem(null)
-            return
-          }
-          if (!sawRunning.current && bySession.has(sessionId)) return
-          sawRunning.current = false
           const controller = new AbortController()
-          ctx.remote.ohMyDsh.candidates({ sessionId }, controller.signal).then(result => {
+          Promise.resolve().then(() => {
+            if (!controller.signal.aborted) return ctx.remote.ohMyDsh.candidates({ sessionId }, controller.signal)
+          }).then(result => {
             if (controller.signal.aborted) return
             if (!result.ok) {
               console.warn('[oh-my-dsh] request failed', result.error)
-              setProblem(`请求失败：${String(result.error)}`)
+              setProblem(format(tr('hint.failed'), { error: result.error?.message ?? String(result.error) }))
               return
             }
             if (result.value.suggestions.length === 0) {
@@ -2174,22 +2213,21 @@ window.__ModuleLoader__.load({
                 console.debug('[oh-my-dsh] suppressed:', result.value.reason)
                 return
               }
-              setProblem(`本轮未生成：${result.value.reason}`)
+              setProblem(format(tr('hint.empty'), { reason: result.value.reason }))
               return
             }
-            bySession.set(sessionId, result.value.suggestions)
             setItems(result.value.suggestions)
-          }, error => {
+          }).catch(error => {
             if (!controller.signal.aborted) {
               console.warn('[oh-my-dsh] request failed', error)
-              setProblem(`请求失败：${String(error?.message ?? error)}`)
+              setProblem(format(tr('hint.failed'), { error: error?.message ?? String(error) }))
             }
           })
           return () => controller.abort()
         }, [enabled, running, sessionId])
 
         const visible = enabled && items !== null && items.length > 0 && draftEmpty && editable && !running
-        const noteVisible = !visible && problem !== null && draftEmpty && editable && !running
+        const noteVisible = enabled && !visible && problem !== null && draftEmpty && editable && !running
 
         /**
          * 把键盘交回输入框。
@@ -2218,19 +2256,18 @@ window.__ModuleLoader__.load({
           if (text === undefined) return false
           const span = inputActions.captureInsertion?.()
           const inserted = inputActions.insertText(text, span)
-          if (!inserted) inputActions.setDraft(text)
-          bySession.delete(sessionId)
+          // 宿主会拒绝过期的插入点，不能用 setDraft 覆盖刚输入的新内容。
+          if (!inserted) return false
           setItems(null)
           setProblem(null)
           return true
-        }, [items, inputActions, sessionId])
+        }, [items, inputActions])
 
         const dismiss = React.useCallback(() => {
-          bySession.delete(sessionId)
           setItems(null)
           setProblem(null)
           focusComposer()
-        }, [sessionId, focusComposer])
+        }, [focusComposer])
 
         // 只有候选可见时才占用输入框里的 Tab；其余 Tab 用法保持原生。
         React.useEffect(() => {
@@ -2263,7 +2300,6 @@ window.__ModuleLoader__.load({
         if (!visible) {
           if (!noteVisible) return null
           return h('div', { className: 'dpc-dock', 'data-dsh-prompt-candidates': true },
-            h('style', null, STYLE),
             h('div', { className: 'dpc-bar' },
               h('div', { className: 'dpc-note', title: problem }, problem),
               h('button', {
@@ -2277,7 +2313,6 @@ window.__ModuleLoader__.load({
         // 按钮按下时保持编辑器焦点；它们是 Tab 与关闭的指针替身。
         const keepFocus = event => event.preventDefault()
         return h('div', { ref: root, className: 'dpc-dock', 'data-dsh-prompt-candidates': true },
-          h('style', null, STYLE),
           h('div', { className: 'dpc-bar', role: 'group', 'aria-label': tr('hint.group') },
             h('span', { className: 'dpc-key', title: tr('hint.acceptFirst') }, 'Tab'),
             h('div', { className: 'dpc-scroll', ref: scroller },
@@ -2327,7 +2362,7 @@ window.__ModuleLoader__.load({
         const pick = key => (Number.isInteger(value[key]) ? value[key] : DEFAULTS[key])
         return {
           status: snapshot?.status ?? 'missing',
-          writable: snapshot?.status === 'ready' && snapshot?.writable === true,
+          writable: snapshot?.status === 'ready' && snapshot.writable === true && typeof form?.mutate === 'function',
           maxSuggestions: pick('maxSuggestions'),
           historyMessages: pick('historyMessages'),
         }
@@ -2357,8 +2392,7 @@ window.__ModuleLoader__.load({
         const [busy, setBusy] = React.useState(false)
         /** 在途写入数：>0 时不要拿旧快照覆盖用户刚输入的值。 */
         const pending = React.useRef(0)
-        const timer = React.useRef(undefined)
-        React.useEffect(() => () => clearTimeout(timer.current), [])
+        useSavedTimeout(saved, setSaved)
 
         // 配置被别处改动（含另一个窗口）时同步显示值与草稿。
         React.useEffect(() => {
@@ -2379,13 +2413,10 @@ window.__ModuleLoader__.load({
           setBusy(true)
           setError(null)
           setSaved(false)
-          const request = form.mutate([{ op: 'set', path: ['candidates', field], value }])
-          Promise.resolve(request)
+          writeSection(form, 'candidates', { [field]: value })
             .then(accepted => {
               if (accepted === false) throw new Error(tr('settings.notWritable'))
               setSaved(true)
-              clearTimeout(timer.current)
-              timer.current = setTimeout(() => setSaved(false), 1500)
             })
             .catch(failure => setError(format(tr('settings.saveFailed'), { error: failure?.message ?? String(failure) })))
             .finally(() => {
@@ -2397,6 +2428,7 @@ window.__ModuleLoader__.load({
 
         /** 条数输入框：离开焦点或回车时提交，非法值只提示、不写进配置。 */
         const commitHistory = () => {
+          if (pending.current > 0) return
           const value = Number(draft)
           if (!Number.isInteger(value) || value < HISTORY_MIN || value > HISTORY_MAX) {
             setError(tr('settings.invalidNumber'))
@@ -2441,7 +2473,7 @@ window.__ModuleLoader__.load({
               onChange: event => setDraft(event.target.value),
               onBlur: commitHistory,
               onKeyDown: event => {
-                if (event.key !== 'Enter') return
+                if (event.key !== 'Enter' || event.nativeEvent?.isComposing) return
                 event.preventDefault()
                 commitHistory()
               },
@@ -2491,7 +2523,7 @@ window.__ModuleLoader__.load({
       'emptyPath': '先填写一个已经存在的绝对路径。',
       'pickFailed': '打不开目录选择器：{error}',
       'doneTitle': '已把 {n} 个会话迁到',
-      'movedZero': '已改到新目录，这个工作区没有会话记录需要搬运',
+      'movedZero': '已更新工作区目录，本次未移动会话记录。新目录为',
       'backupAt': '原记录备份：{dir}',
       'restart': '重启 DSH 后，侧栏与历史索引会按新目录重建。',
       'residentRestart': '有 {n} 个会话已加载但当时空闲（例如被定时任务唤醒过）。它们的写句柄还指着旧目录，重启 DSH 之前在这些会话里发消息会写不进日志。',
@@ -2532,7 +2564,7 @@ window.__ModuleLoader__.load({
       'emptyPath': 'Enter an absolute path that already exists.',
       'pickFailed': 'Could not open the directory picker: {error}',
       'doneTitle': 'Moved {n} conversations to',
-      'movedZero': 'Directory changed; this project had no conversation logs to move',
+      'movedZero': 'No logs moved. New project directory:',
       'backupAt': 'Old logs kept at {dir}',
       'restart': 'Restart DSH so the sidebar and history index rebuild on the new path.',
       'residentRestart': '{n} conversations were loaded but idle (for example, woken up by a scheduled task). Their write handles still point at the old directory, so sending a message there before restarting DSH cannot be written to the log.',
@@ -2584,8 +2616,17 @@ window.__ModuleLoader__.load({
         const [busy, setBusy] = React.useState(false)
         const [problem, setProblem] = React.useState(null)
         const [result, setResult] = React.useState(null)
-        const alive = React.useRef(true)
-        React.useEffect(() => () => { alive.current = false }, [])
+        const alive = React.useRef(false)
+        const reading = React.useRef(0)
+        const picking = React.useRef(0)
+        React.useEffect(() => {
+          alive.current = true
+          return () => {
+            alive.current = false
+            reading.current++
+            picking.current++
+          }
+        }, [])
 
         // 宿主与浏览器端可能短暂不同步（插件先更新、DSH 还没重启）。缺方法时
         // 显示「不支持」，不要让整个设置页白屏。
@@ -2597,21 +2638,33 @@ window.__ModuleLoader__.load({
             return
           }
           setView(current => (current.status === 'ready' ? current : { status: 'loading' }))
-          service.workspaces().then(outcome => {
-            if (!alive.current) return
+          const request = ++reading.current
+          Promise.resolve().then(() => {
+            if (request === reading.current) return service.workspaces()
+          }).then(outcome => {
+            if (request !== reading.current) return
             if (outcome.ok === false) {
               setView({ status: 'error', message: String(outcome.error?.message ?? outcome.error) })
               return
             }
             setView({ status: 'ready', ...outcome.value })
-          }, error => {
-            if (alive.current) setView({ status: 'error', message: String(error?.message ?? error) })
+          }).catch(error => {
+            if (request === reading.current) setView({ status: 'error', message: String(error?.message ?? error) })
           })
-        }, [])
+        }, [service])
 
-        React.useEffect(() => { load() }, [load])
+        React.useEffect(() => {
+          if (props.enabled) load()
+          else {
+            reading.current++
+            picking.current++
+            setView({ status: 'loading' })
+            setEditing(null)
+          }
+        }, [load, props.enabled])
 
         const start = (workspace) => {
+          picking.current++
           setResult(null)
           setProblem(null)
           setDraft('')
@@ -2622,16 +2675,18 @@ window.__ModuleLoader__.load({
           const chooser = picker()
           if (typeof chooser?.pickDirectory !== 'function') return
           setProblem(null)
-          Promise.resolve(chooser.pickDirectory()).then(path => {
-            if (alive.current && typeof path === 'string' && path !== '') setDraft(path)
+          const request = ++picking.current
+          Promise.resolve().then(() => chooser.pickDirectory()).then(path => {
+            if (request === picking.current && typeof path === 'string' && path !== '') setDraft(path)
           }, error => {
-            if (alive.current) setProblem(format(tr('pickFailed'), { error: error?.message ?? String(error) }))
+            if (request === picking.current) setProblem(format(tr('pickFailed'), { error: error?.message ?? String(error) }))
           })
         }
 
         const submit = () => {
           const path = draft.trim()
-          if (path === '' || busy) {
+          if (busy || editing === null || !sectionEnabled(configFormOf(ctx), 'workspaceMove')) return
+          if (path === '') {
             setProblem(tr('emptyPath'))
             return
           }
@@ -2641,7 +2696,8 @@ window.__ModuleLoader__.load({
           }
           setBusy(true)
           setProblem(null)
-          service.moveWorkspace({ workspaceId: editing, targetPath: path }).then(outcome => {
+          picking.current++
+          Promise.resolve().then(() => service.moveWorkspace({ workspaceId: editing, targetPath: path })).then(outcome => {
             if (!alive.current) return
             setBusy(false)
             if (outcome.ok === false) {
@@ -2649,7 +2705,7 @@ window.__ModuleLoader__.load({
               return
             }
             const report = outcome.value ?? {}
-            if (report.ok === false) {
+            if (report.ok !== true || !report.toPath) {
               setProblem(moveFailureText(tr, report))
               return
             }
@@ -2657,8 +2713,12 @@ window.__ModuleLoader__.load({
             setEditing(null)
             setDraft('')
             // 宿主没能重建内存索引时，列表还是旧路径，刷新只会显示过时数据。
-            if (report.reindexed !== false) load()
-          }, error => {
+            if (report.reindexed !== false && sectionEnabled(configFormOf(ctx), 'workspaceMove')) load()
+            else setView(current => current.status !== 'ready' ? current : {
+              ...current,
+              workspaces: current.workspaces.map(row => row.id === editing ? { ...row, path: report.toPath } : row),
+            })
+          }).catch(error => {
             if (!alive.current) return
             setBusy(false)
             setProblem(format(tr('code.io'), { message: error?.message ?? String(error) }))
@@ -2729,9 +2789,10 @@ window.__ModuleLoader__.load({
                       placeholder: tr('pathPlaceholder'),
                       value: draft,
                       disabled: busy,
-                      onChange: event => setDraft(event.target.value),
+                      onChange: event => { picking.current++; setDraft(event.target.value) },
                       onKeyDown: event => {
-                        if (event.key === 'Enter') submit()
+                        if (event.nativeEvent?.isComposing) return
+                        if (event.key === 'Enter') { event.preventDefault(); submit() }
                         if (event.key === 'Escape') setEditing(null)
                       },
                     }),
@@ -2747,7 +2808,7 @@ window.__ModuleLoader__.load({
                 ) : null,
               )
             })),
-          view.status === 'ready' && rows.length === 0 ? h('p', { className: 'omd-setMsg omd-setNote' }, tr('empty')) : null,
+          view.status === 'ready' && view.available !== false && rows.length === 0 ? h('p', { className: 'omd-setMsg omd-setNote' }, tr('empty')) : null,
         )
       }
       // 设置页由 registerUi 统一注册；这里只交出本功能的设置内容。
@@ -3087,9 +3148,9 @@ window.__ModuleLoader__.load({
          * 订阅成一行字符串而不是数组：这个值只在「引用了哪个会话」变化时才变，
          * 不会因为用户每敲一个字就重渲染这段组件。
          */
-        const referenced = useInput(input => (input?.occurrences ?? [])
+        const referenced = useInput(input => [...new Set((input?.occurrences ?? [])
           .map(occurrence => sessionIdOfReference(occurrence.ref))
-          .filter(id => id !== undefined)
+          .filter(id => id !== undefined))]
           .sort()
           .join('\n'))
 
@@ -3246,11 +3307,11 @@ window.__ModuleLoader__.load({
           }
           if (input !== undefined && typeof input.canInsertReferences === 'function' && typeof input.addReferences === 'function') {
             if (!input.canInsertReferences()) {
-              input.notify('error', tr('notice.stale'))
+              input.notify?.('error', tr('notice.stale'))
               return
             }
             input.focus()
-            if (!input.addReferences([reference])) input.notify('error', tr('notice.stale'))
+            if (!input.addReferences([reference])) input.notify?.('error', tr('notice.stale'))
             return
           }
           const span = inputActions.captureInsertion?.()
@@ -3262,7 +3323,7 @@ window.__ModuleLoader__.load({
               return
             }
             // 门面在，但这一版草稿已经变了（用户正好在打字）：说一声，别静默吞掉。
-            input.notify('error', tr('notice.stale'))
+            input.notify?.('error', tr('notice.stale'))
             return
           }
           // 没有输入门面（精简 profile）：至少把模型侧文本放进草稿。
@@ -3276,12 +3337,12 @@ window.__ModuleLoader__.load({
          */
         const settle = (drag) => {
           if (drag.payload === null) {
-            inputOf(sessionId)?.notify('error', missingText(drag, false))
+            inputOf(sessionId)?.notify?.('error', missingText(drag, false))
             return
           }
           const verdict = verdictFor(drag.payload)
           if (verdict.ok) commit(drag.payload)
-          else inputOf(sessionId)?.notify('error', refusalText(verdict.reason, false))
+          else inputOf(sessionId)?.notify?.('error', refusalText(verdict.reason, false))
         }
 
         React.useEffect(() => {
@@ -3422,10 +3483,10 @@ window.__ModuleLoader__.load({
 
           const onDrop = (event) => {
             const key = rowKeyOfTransfer(event.dataTransfer)
-            const transferred = key === null ? null : dragOfKey(key)
+            const transferred = key === null || !looksLikeRowDrag(event.dataTransfer) ? null : dragOfKey(key)
             const current = rowDrag.current
-            // 落点上的那份数据最权威；dragstart 算好的载荷只有在它也认得出时才算数。
-            const drag = current !== null && current.payload !== null ? current : (transferred ?? current)
+            // 起点带类型，裸 id 可能与另一类记录重名。松手前重新核实源仍在列表且可序列化。
+            const drag = current === null ? transferred : dragOfKey(current.rowKey)
             // 宿主的会话拖动落区上不落两次：这一格由我们插入（或说明拒绝原因），
             // 并且在捕获阶段截住，宿主的落区收不到这次 drop。
             if (ownCardUnderPointer(event) !== undefined) {
@@ -3463,7 +3524,7 @@ window.__ModuleLoader__.load({
             if (drag === null) return
             const effect = event?.dataTransfer?.dropEffect
             if (effect === 'none') return
-            settle(drag)
+            settle(dragOfKey(drag.rowKey) ?? drag)
           }
 
           /**
@@ -3541,17 +3602,17 @@ window.__ModuleLoader__.load({
       'dialog.browse': '浏览…',
       'dialog.pickFailed': '选择文件夹失败：{error}',
       'dialog.check': '检查并继续',
-      'dialog.folderInvalid': '请填写目标父文件夹和文件夹名称。',
+      'dialog.folderInvalid': '请填写目标父文件夹和单个文件夹名称，名称不能含路径分隔符或是 .、..。',
       'dialog.folderPreviewTitle': '把「{title}」移到这个目标文件夹？',
-      'dialog.paths': '项目文件夹会整体移动，旧路径不再保留。下列记录会一起更新：',
-      'dialog.warning': '旧会话记录会留在备份目录；任何一步失败都会按原样恢复。',
+      'dialog.paths': '项目文件夹会整体移动，旧路径不再保留。',
+      'dialog.targetPath': '目标完整路径',
+      'dialog.warning': '旧会话记录会保留在备份目录。迁移失败时会尝试回滚。',
       'dialog.harnesses': '将同步的 Harness',
       'dialog.close': '关闭',
       'dialog.cancel': '取消',
       'dialog.confirm': '迁移到这个目录',
       'dialog.moving': '正在迁移…',
       'dialog.recheck': '重新检测',
-      'dialog.closeRunning': '关闭这些 Harness 后点「重新检测」。',
       'dialog.runningTitle': '有第三方 Harness 正在使用这个工作区',
       'dialog.runningLine': '{name}（PID {pid}）',
       'dialog.runningHint': '请先关闭它们，再重新检测；迁移期间不要有进程在旧目录里读写。',
@@ -3611,17 +3672,17 @@ window.__ModuleLoader__.load({
       'dialog.browse': 'Browse…',
       'dialog.pickFailed': 'Could not choose a folder: {error}',
       'dialog.check': 'Check and continue',
-      'dialog.folderInvalid': 'Fill in both the target parent folder and the folder name.',
+      'dialog.folderInvalid': 'Enter a parent path and a single folder name without separators. The name cannot be . or ..',
       'dialog.folderPreviewTitle': 'Move “{title}” to this target folder?',
-      'dialog.paths': 'The project folder moves as a whole and the old path is not kept. These records move with it:',
-      'dialog.warning': 'Old conversation records stay in a backup, and any failed step is rolled back.',
+      'dialog.paths': 'The entire project folder will move. The old path will no longer exist.',
+      'dialog.targetPath': 'Full target path',
+      'dialog.warning': 'Old session records are backed up. If the move fails, the plugin will attempt to roll it back.',
       'dialog.harnesses': 'Harnesses to update',
       'dialog.close': 'Close',
       'dialog.cancel': 'Cancel',
       'dialog.confirm': 'Migrate here',
       'dialog.moving': 'Migrating…',
       'dialog.recheck': 'Check again',
-      'dialog.closeRunning': 'Close these harnesses, then select Check again.',
       'dialog.runningTitle': 'A third-party harness is using this workspace',
       'dialog.runningLine': '{name} (PID {pid})',
       'dialog.runningHint': 'Close it first and check again; no process should read or write the old directory during the move.',
@@ -3678,20 +3739,20 @@ window.__ModuleLoader__.load({
       return value === '' ? '/' : value
     }
     function treeWindowsPath(path) {
-      return /^[A-Za-z]:[/\\]/u.test(path) || path.startsWith('\\\\')
+      return /^[A-Za-z]:(?:[/\\]|$)/u.test(path) || path.startsWith('\\\\') || path.startsWith('//')
     }
     function treeSamePath(left, right) {
       const a = treeNormalizePath(left)
       const b = treeNormalizePath(right)
-      return a === b || (treeWindowsPath(a) && treeWindowsPath(b) && a.toLowerCase() === b.toLowerCase())
+      return a === b || (treeWindowsPath(left) && treeWindowsPath(right) && a.toLowerCase() === b.toLowerCase())
     }
     function treeIsInside(child, parent) {
       const a = treeNormalizePath(child)
       const b = treeNormalizePath(parent)
-      if (a === b) return true
+      if (treeSamePath(child, parent)) return true
       const prefix = b === '/' ? '/' : `${b}/`
-      return (treeWindowsPath(a) && treeWindowsPath(b) ? a.toLowerCase() : a)
-        .startsWith(treeWindowsPath(a) && treeWindowsPath(b) ? prefix.toLowerCase() : prefix)
+      return (treeWindowsPath(child) && treeWindowsPath(parent) ? a.toLowerCase() : a)
+        .startsWith(treeWindowsPath(child) && treeWindowsPath(parent) ? prefix.toLowerCase() : prefix)
     }
     function treeBaseName(path) {
       const value = treeNormalizePath(path)
@@ -3700,7 +3761,7 @@ window.__ModuleLoader__.load({
     }
     function treeChildPath(directory, name) {
       const trimmed = String(directory).replace(/[\\/]+$/u, '')
-      const separator = trimmed.includes('\\') ? '\\' : '/'
+      const separator = directory.includes('\\') ? '\\' : '/'
       return `${trimmed}${separator}${name}`
     }
     /** 取父目录，保留路径原来的分隔符风格；盘符根返回 `C:\`。 */
@@ -3879,7 +3940,9 @@ window.__ModuleLoader__.load({
       }
 
       function onDragStart(event) {
-        if (disposed) return
+        if (disposed || (view && view.kind !== 'hint')) return
+        clearDrag()
+        show(null)
         rememberDrag(event)
       }
 
@@ -3927,12 +3990,14 @@ window.__ModuleLoader__.load({
 
       function onDrop(event) {
         if (disposed || drag === null || drag.armed === null) return
-        const candidate = drag.armed
-        event.preventDefault()
-        event.stopPropagation()
+        // 最后一次 dragover 之后指针可能已移到同级行或输入框。按真实落点决定归属。
+        const candidate = enabledNow() ? candidateFor(drag, event.target) : null
         const source = drag
         clearDrag()
         if (view?.kind === 'hint') show(null)
+        if (candidate === null || candidate.kind === 'ignore') return
+        event.preventDefault()
+        event.stopPropagation()
         if (candidate.kind === 'blocked') {
           show({ kind: 'failed', code: candidate.code, detail: { title: candidate.title, targetTitle: candidate.targetTitle } })
           return
@@ -3974,11 +4039,13 @@ window.__ModuleLoader__.load({
       function openPreview(workspaceId, targetWorkspaceId, title, targetTitle, targetPath) {
         const exactTarget = typeof targetPath === 'string' && targetPath !== ''
         const detail = { title, targetTitle: exactTarget ? treeBaseName(targetPath) : targetTitle, targetPath }
-        show({ kind: 'checking', detail })
+        if (disposed || !enabledNow() || view?.kind === 'moving') return
+        const checking = { kind: 'checking', detail, workspaceId, targetWorkspaceId, targetPath }
+        show(checking)
         const service = ctx.remote?.ohMyDsh
         const preview = exactTarget ? service?.previewWorkspaceFolderMove : service?.previewWorkspaceTreeMove
         if (typeof preview !== 'function') {
-          show({ kind: 'failed', code: 'unavailable', detail })
+          show({ ...checking, kind: 'failed', code: 'unavailable' })
           return
         }
         let request
@@ -3987,34 +4054,41 @@ window.__ModuleLoader__.load({
             ? preview.call(service, { workspaceId, targetPath })
             : preview.call(service, { workspaceId, targetWorkspaceId })
         } catch (error) {
-          show({ kind: 'failed', code: 'io', message: String(error?.message ?? error), detail })
+          show({ ...checking, kind: 'failed', code: 'io', message: String(error?.message ?? error) })
           return
         }
         Promise.resolve(request).then(outcome => {
-          if (disposed) return
+          if (disposed || view !== checking || !enabledNow()) return
           if (outcome?.ok === false) {
-            show({ kind: 'failed', code: outcome.error?.code ?? 'io', message: String(outcome.error?.message ?? outcome.error ?? ''), detail })
+            show({ ...checking, kind: 'failed', code: outcome.error?.code ?? 'io', message: String(outcome.error?.message ?? outcome.error ?? '') })
             return
           }
           const result = outcome?.ok === true && outcome.value !== undefined ? outcome.value : outcome
           if (result?.ok === false) {
-            show({ kind: 'failed', code: result.code ?? 'io', message: result.message ?? '', data: result, detail })
+            show({ ...checking, kind: 'failed', code: result.code ?? 'io', message: result.message ?? '', data: result })
             return
           }
-          show({ kind: 'preview', data: result, workspaceId, targetWorkspaceId, targetPath, detail })
+          if (result?.ok !== true || !result.toPath) {
+            show({ ...checking, kind: 'failed', code: 'unavailable' })
+            return
+          }
+          show({ ...checking, kind: 'preview', data: result })
         }, error => {
-          if (disposed) return
-          show({ kind: 'failed', code: 'io', message: String(error?.message ?? error), detail })
+          if (disposed || view !== checking || !enabledNow()) return
+          show({ ...checking, kind: 'failed', code: 'io', message: String(error?.message ?? error) })
         })
       }
 
-      function applyPreview(workspaceId, targetWorkspaceId, targetPath) {
-        show({ kind: 'moving', data: view?.data })
+      function applyPreview(current) {
+        if (disposed || current?.kind !== 'preview' || view !== current || !enabledNow()) return
+        const { workspaceId, targetWorkspaceId, targetPath } = current
+        const moving = { ...current, kind: 'moving' }
+        show(moving)
         const service = ctx.remote?.ohMyDsh
         const exactTarget = typeof targetPath === 'string' && targetPath !== ''
         const move = exactTarget ? service?.moveWorkspaceFolder : service?.moveWorkspaceTree
         if (typeof move !== 'function') {
-          show({ kind: 'failed', code: 'unavailable', data: view?.data })
+          show({ ...moving, kind: 'failed', code: 'unavailable' })
           return
         }
         let request
@@ -4023,24 +4097,28 @@ window.__ModuleLoader__.load({
             ? move.call(service, { workspaceId, targetPath })
             : move.call(service, { workspaceId, targetWorkspaceId })
         } catch (error) {
-          show({ kind: 'failed', code: 'io', message: String(error?.message ?? error), data: view?.data })
+          show({ ...moving, kind: 'failed', code: 'io', message: String(error?.message ?? error) })
           return
         }
         Promise.resolve(request).then(outcome => {
-          if (disposed) return
+          if (disposed || view !== moving) return
           if (outcome?.ok === false) {
-            show({ kind: 'failed', code: outcome.error?.code ?? 'io', message: String(outcome.error?.message ?? outcome.error ?? ''), data: view?.data })
+            show({ ...moving, kind: 'failed', code: outcome.error?.code ?? 'io', message: String(outcome.error?.message ?? outcome.error ?? '') })
             return
           }
           const result = outcome?.ok === true && outcome.value !== undefined ? outcome.value : outcome
           if (result?.ok === false) {
-            show({ kind: 'failed', code: result.code ?? 'io', message: result.message ?? '', data: result })
+            show({ ...moving, kind: 'failed', code: result.code ?? 'io', message: result.message ?? '', data: result })
+            return
+          }
+          if (result?.ok !== true) {
+            show({ ...moving, kind: 'failed', code: 'unavailable' })
             return
           }
           show({ kind: 'success', data: result })
         }, error => {
-          if (disposed) return
-          show({ kind: 'failed', code: 'io', message: String(error?.message ?? error), data: view?.data })
+          if (disposed || view !== moving) return
+          show({ ...moving, kind: 'failed', code: 'io', message: String(error?.message ?? error) })
         })
       }
 
@@ -4068,10 +4146,11 @@ window.__ModuleLoader__.load({
         return h('div', {
           className: 'omd-wtBackdrop',
           onMouseDown: event => {
-            if (event.target === event.currentTarget) show(null)
+            if (event.target === event.currentTarget && view?.kind !== 'moving') show(null)
           },
         }, h('div', {
           className: 'omd-wtDialog',
+          tabIndex: -1,
           role: 'dialog',
           'aria-modal': 'true',
           'aria-label': title,
@@ -4083,7 +4162,6 @@ window.__ModuleLoader__.load({
       }
       function runningLine(item) {
         return h('li', { className: 'omd-wtItem', key: `${item.id}:${item.pid}` },
-          h('span', { className: 'omd-wtItemName' }, harnessName(item)),
           h('span', { className: 'omd-wtItemText' }, format(tr('dialog.runningLine'), { name: harnessName(item), pid: item.pid })))
       }
       function harnessRows(harnesses) {
@@ -4130,7 +4208,7 @@ window.__ModuleLoader__.load({
           : ''
         const submit = () => {
           if (busy) return
-          if (targetPath === '') {
+          if (targetPath === '' || /[/\\]/u.test(name) || ['.', '..'].includes(name.trim())) {
             setProblem(tr('dialog.folderInvalid'))
             return
           }
@@ -4163,7 +4241,7 @@ window.__ModuleLoader__.load({
                 value: parent,
                 disabled: busy,
                 onChange: event => setParent(event.target.value),
-                onKeyDown: event => { if (event.key === 'Enter') submit() },
+                onKeyDown: event => { if (event.key === 'Enter' && !event.nativeEvent?.isComposing) submit() },
               }),
               canPickDirectory()
                 ? h('button', { className: 'omd-btn', type: 'button', disabled: busy, onClick: browse }, tr('dialog.browse'))
@@ -4180,11 +4258,11 @@ window.__ModuleLoader__.load({
               value: name,
               disabled: busy,
               onChange: event => setName(event.target.value),
-              onKeyDown: event => { if (event.key === 'Enter') submit() },
+              onKeyDown: event => { if (event.key === 'Enter' && !event.nativeEvent?.isComposing) submit() },
             })),
           h('p', { className: 'omd-wtMeta' }, tr('dialog.folderHint')),
           targetPath === '' ? null : h(React.Fragment, null,
-            h('p', { className: 'omd-wtMeta' }, tr('dialog.paths')),
+            h('p', { className: 'omd-wtMeta' }, tr('dialog.targetPath')),
             pathBlock(targetPath)),
           problem === null ? null : h('p', { className: 'omd-wtError', role: 'alert' }, problem),
           h('div', { className: 'omd-wtActions' },
@@ -4221,22 +4299,19 @@ window.__ModuleLoader__.load({
         }
         if (current.kind === 'failed') {
           const running = data.running ?? []
-          const sourceId = data.workspaceId ?? current.workspaceId
-          const targetId = data.targetWorkspaceId ?? current.targetWorkspaceId
-          const targetPath = data.targetPath ?? current.targetPath
+          const sourceId = current.workspaceId ?? data.workspaceId
+          const targetId = current.targetWorkspaceId ?? data.targetWorkspaceId
+          const targetPath = current.targetPath ?? data.targetPath
           const sourceTitle = data.title ?? detail.title ?? ''
           const targetTitle = data.targetTitle ?? detail.targetTitle ?? ''
           return dialogShell(
             current.code === 'harness-running' ? tr('dialog.runningTitle') : tr('dialog.failedTitle'),
             h(React.Fragment, null,
-            h('p', { className: 'omd-wtError', role: 'alert' }, failureText(current.code, current.message)),
+            h('p', { className: 'omd-wtError', role: 'alert' },
+              current.code === 'harness-running' ? tr('dialog.runningHint') : failureText(current.code, current.message)),
             data.fromPath !== undefined ? pathBlock(data.fromPath) : null,
             data.toPath !== undefined ? pathBlock(data.toPath) : null,
-            running.length > 0 ? h('p', { className: 'omd-wtText' }, tr('dialog.runningHint')) : null,
             running.length > 0 ? h('ul', { className: 'omd-wtList' }, running.map(runningLine)) : null,
-            running.length > 0 && current.code === 'harness-running'
-              ? h('p', { className: 'omd-wtMeta' }, tr('dialog.closeRunning'))
-              : null,
             h('div', { className: 'omd-wtActions' },
               running.length > 0 && sourceId !== undefined && (targetId !== undefined || targetPath !== undefined)
                 ? h('button', { className: 'omd-btn', type: 'button', onClick: () => openPreview(sourceId, targetId, sourceTitle, targetTitle, targetPath) }, tr('dialog.recheck'))
@@ -4245,7 +4320,6 @@ window.__ModuleLoader__.load({
         }
         if (current.kind === 'preview') {
           const title = previewTitle(data, detail)
-          const targetPath = current.targetPath ?? data.targetPath
           const running = Array.isArray(data.running) ? data.running : []
           return dialogShell(title, h(React.Fragment, null,
             h('p', { className: 'omd-wtText' }, tr('dialog.paths')),
@@ -4263,7 +4337,7 @@ window.__ModuleLoader__.load({
               h('button', {
                 className: 'omd-btn omd-btnPrimary',
                 type: 'button',
-                onClick: () => applyPreview(current.workspaceId, current.targetWorkspaceId, targetPath),
+                onClick: () => applyPreview(current),
               }, tr('dialog.confirm')))))
         }
         if (current.kind === 'moving') {
@@ -4289,6 +4363,19 @@ window.__ModuleLoader__.load({
       function Overlay() {
         const [local, setLocal] = React.useState(view)
         setView = setLocal
+        const modal = local != null && local.kind !== 'hint'
+        React.useLayoutEffect(() => {
+          if (!modal) return
+          const previous = host.ownerDocument.activeElement
+          return () => previous?.focus?.({ preventScroll: true })
+        }, [modal])
+        React.useLayoutEffect(() => {
+          if (!modal) return
+          const dialog = host.querySelector('.omd-wtDialog')
+          if (!dialog) return
+          dialog.scrollTop = 0
+          dialog.focus({ preventScroll: true })
+        }, [local])
         React.useEffect(() => {
           setLocal(view)
         }, [])
@@ -4308,7 +4395,8 @@ window.__ModuleLoader__.load({
       root.render(h(Overlay))
       disposedRoot = root
       control.openFolder = target => {
-        if (disposed || !enabledNow()) return
+        if (disposed || !enabledNow() || view?.kind === 'moving') return
+        clearDrag()
         const item = itemOf(target.workspaceId)
         show({
           kind: 'folder',
@@ -4324,15 +4412,37 @@ window.__ModuleLoader__.load({
       document.addEventListener('dragover', onDragOver, true)
       document.addEventListener('drop', onDrop, true)
       window.addEventListener('dragend', onDragEnd, true)
+      const stopForm = configFormOf(ctx)?.subscribe?.(() => {
+        if (!enabledNow()) {
+          clearDrag()
+          show(null)
+        }
+      })
       const onKeyDown = event => {
-        if (event.key !== 'Escape' || view === null) return
-        if (view.kind !== 'hint') show(null)
+        if (!view || view.kind === 'hint' || event.isComposing) return
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
+          if (view.kind !== 'moving') show(null)
+        }
+        if (event.key !== 'Tab') return
+        const dialog = host.querySelector('.omd-wtDialog')
+        if (!dialog) return
+        const controls = [...dialog.querySelectorAll('input:enabled,button:enabled')]
+        const active = host.ownerDocument.activeElement
+        const index = controls.indexOf(active)
+        if (index === -1 || (event.shiftKey ? index === 0 : index === controls.length - 1)) {
+          event.preventDefault()
+          const next = (event.shiftKey ? controls.at(-1) : controls[0]) ?? dialog
+          next.focus()
+        }
       }
       document.addEventListener('keydown', onKeyDown, true)
 
       return () => {
         disposed = true
         control.openFolder = null
+        stopForm?.()
         document.removeEventListener('dragstart', onDragStart, true)
         document.removeEventListener('dragover', onDragOver, true)
         document.removeEventListener('drop', onDrop, true)
@@ -4412,9 +4522,9 @@ window.__ModuleLoader__.load({
      * 祖先。只比较已注册的规范路径，不解析符号链接，也不改大小写。
      */
     function workspaceFolderPath(path) {
-      if (typeof path !== 'string') return ''
-      const windows = /^[A-Za-z]:[/\\]/u.test(path) || path.startsWith('\\\\')
-      return (windows ? path.replaceAll('\\', '/') : path).replace(/\/+$/u, '')
+      if (typeof path !== 'string' || path === '') return ''
+      const normalized = treeNormalizePath(path)
+      return treeWindowsPath(path) ? normalized.toLowerCase() : normalized
     }
 
     /** 每个工作区最近的已注册祖先工作区 id；根工作区为 undefined。 */
@@ -4432,7 +4542,8 @@ window.__ModuleLoader__.load({
           if (
             candidate.path.length > longest
             && child.path !== candidate.path
-            && child.path.startsWith(`${candidate.path}/`)
+            && candidate.path !== ''
+            && child.path.startsWith(candidate.path === '/' ? '/' : `${candidate.path}/`)
           ) {
             owner = candidate.id
             longest = candidate.path.length
@@ -4841,6 +4952,7 @@ window.__ModuleLoader__.load({
     const pageZh = {
       title: 'OhMyDSH',
       intro: '各项功能可以单独开启或关闭，设置即时生效。',
+      loading: '正在读取设置…',
       readOnly: '当前部署没有开放配置写入，这里只显示当前值。',
       sessionCreationTitle: '会话创建',
       sessionCreationDescription: '你可以让 agent 新开一个会话并交给它第一条任务。打开侧栏里的新会话即可继续对话。',
@@ -4861,6 +4973,7 @@ window.__ModuleLoader__.load({
     const pageEn = {
       title: 'OhMyDSH',
       intro: 'Turn each feature on or off. Changes apply immediately.',
+      loading: 'Loading settings…',
       readOnly: 'This deployment exposes no configuration writes; current values are read-only here.',
       sessionCreationTitle: 'Session creation',
       sessionCreationDescription: 'Ask your agent to start a separate conversation with a task. Open the new conversation in the sidebar to continue.',
@@ -4901,16 +5014,24 @@ window.__ModuleLoader__.load({
      */
     function OhMyDshSettings({ getForm, peak, candidates, workspace, dragReference, t }) {
       const form = typeof getForm === 'function' ? getForm() : undefined
+      // 加载完成或权限变化时，各开关的布尔值可能都没变。订阅整页，避免一直停留在只读状态。
+      const [, refresh] = React.useReducer(n => n + 1, 0)
+      React.useEffect(() => {
+        const off = form?.subscribe?.(() => refresh())
+        refresh()
+        return off
+      }, [form])
       const snapshot = form?.getSnapshot?.()
-      const writable = snapshot?.status === 'ready' && snapshot?.writable === true
-      const peakOn = useSectionEnabled(form, 'peakValley')
-      const candidatesOn = useSectionEnabled(form, 'candidates')
-      const creationOn = useSectionEnabled(form, 'sessionCreation')
-      const messagingOn = useSectionEnabled(form, 'sessionMessaging')
-      const workspaceOn = useSectionEnabled(form, 'workspaceMove')
-      const dragOn = useSectionEnabled(form, 'dragReference')
-      const workspaceStatusOn = useSectionEnabled(form, 'workspaceStatus')
-      const workspaceTreeOn = useSectionEnabled(form, 'workspaceTreeMove')
+      const writable = snapshot?.status === 'ready' && snapshot.writable === true && typeof form?.mutate === 'function'
+      const isEnabled = key => plain(snapshot?.value?.[key]?.enabled) !== false
+      const peakOn = isEnabled('peakValley')
+      const candidatesOn = isEnabled('candidates')
+      const creationOn = isEnabled('sessionCreation')
+      const messagingOn = isEnabled('sessionMessaging')
+      const workspaceOn = isEnabled('workspaceMove')
+      const dragOn = isEnabled('dragReference')
+      const workspaceStatusOn = isEnabled('workspaceStatus')
+      const workspaceTreeOn = isEnabled('workspaceTreeMove')
       const [pending, setPending] = React.useState(null)
       const [failure, setFailure] = React.useState(null)
 
@@ -4968,7 +5089,7 @@ window.__ModuleLoader__.load({
           labelOff: t('off'),
           notWritable: t('readOnly'),
           saveFailed: error => format(t('saveFailed'), { error }),
-          body: h(workspace.Settings, { t: workspace.t }),
+          body: h(workspace.Settings, { t: workspace.t, enabled: workspaceOn }),
         },
         {
           key: 'workspaceTreeMove',
@@ -5010,7 +5131,7 @@ window.__ModuleLoader__.load({
         if (!writable || pending !== null) return
         setPending(block.key)
         setFailure(null)
-        Promise.resolve(writeSection(form, block.key, { enabled: !block.on }))
+        writeSection(form, block.key, { enabled: !block.on })
           .then((accepted) => {
             if (accepted === false) throw new Error(block.notWritable)
           })
@@ -5019,11 +5140,11 @@ window.__ModuleLoader__.load({
       }
 
       return h('section', { className: 'omd-page', 'data-oh-my-dsh-settings': true },
-        h('style', null, STYLE),
         h('h2', { className: 'omd-pageTitle' }, t('title')),
         h('p', { className: 'omd-pageIntro' }, t('intro')),
-        writable ? null : h('p', { className: 'omd-setMsg omd-setNote' }, t('readOnly')),
-        blocks.map((block) => {
+        writable ? null : h('p', { className: 'omd-setMsg omd-setNote', role: 'status' },
+          t(snapshot?.status === 'loading' ? 'loading' : 'readOnly')),
+        snapshot?.status === 'loading' ? null : blocks.map((block) => {
           const busy = pending === block.key
           return h('div', {
             key: block.key,
@@ -5113,20 +5234,25 @@ window.__ModuleLoader__.load({
       async apply(ctx) {
         // 候选与工作区的方法挂在同一个服务上：挂载一次，两边都可用。
         const unmountRemote = await ctx.remote.$mount(TYPERT_REMOTE)
-        const ui = ctx.inject(
-          ['remote.ohMyDsh', ...SERVICES.filter(name => name !== 'remote')],
-          child => registerUi(child),
-        )
+        let ui
+        let cleanup
+        const dispose = () => cleanup ??= Promise.resolve().then(async () => {
+          try {
+            await ui?.dispose()
+          } finally {
+            await unmountRemote()
+          }
+        })
         try {
+          ui = ctx.inject(
+            ['remote.ohMyDsh', ...SERVICES.filter(name => name !== 'remote')],
+            child => registerUi(child),
+          )
           await ui
+          return dispose
         } catch (error) {
-          await ui.dispose()
-          await unmountRemote()
+          await dispose()
           throw error
-        }
-        return async () => {
-          await ui.dispose()
-          await unmountRemote()
         }
       },
     }

@@ -540,3 +540,17 @@ test('工作区状态：宿主提供 StateDot 与 Tooltip 时用宿主原件，�
     await fx.teardown()
   }
 })
+
+test('Windows 的子路径按盘符和目录大小写归并，网络共享使用相同规则', async () => {
+  const fx = await setup()
+  try {
+    for (const path of ['C:\\Work', '\\\\Server\\Share']) {
+      const root = { workspaceId: 'ws-root', path, sessionIds: [] }
+      const child = { workspaceId: 'ws-child', path: path.toLowerCase() + '/child', sessionIds: ['s-child'] }
+      await fx.change(() => fx.workspaceList.set({ items: [root, child] }))
+      assert.match(fx.marker('ws-root')?.querySelector('button').title ?? '', /子会话/)
+    }
+  } finally {
+    await fx.teardown()
+  }
+})

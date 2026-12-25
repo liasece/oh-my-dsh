@@ -41,6 +41,7 @@ function makeAgent(session, route = { provider: 'example', model: 'current' }) {
 
 async function harness(t) {
   const bus = createEventBus()
+  const disposers = []
   const env = {
     enabled: true,
     plan: false,
@@ -56,11 +57,13 @@ async function harness(t) {
     turnCount: 0,
     tool: undefined,
     visible: undefined,
+    unload() { while (disposers.length) disposers.pop()() },
   }
   const ctx = {
     on: bus.on,
     effect(factory) {
       const disposable = factory()
+      if (typeof disposable === 'function') disposers.push(disposable)
       return typeof disposable === 'function' ? disposable : () => {}
     },
     get: key => (key === 'planMode' ? { get: () => ({ active: env.plan }) } : key === 'subagents' ? { rootOf: agent => agent } : undefined),
@@ -169,6 +172,14 @@ test('消息走 steer 立即进 next-step 队列，不挂在 next-turn 等回合
   assert.equal(h.target.steered[0].source.form, 'relay')
 })
 
+test('正文保留缩进与换行，空白同样计入字节上限', async t => {
+  const h = await harness(t)
+  const message = '    print("hi")\n'
+  await h.call({ session: h.target.id, message })
+  assert.equal(h.target.inbox[0].content[1].text, message)
+  await assert.rejects(h.call({ session: h.target.id, message: ' '.repeat(65536) + 'a' }, { callId: 'long' }), /too long/)
+})
+
 test('同一步重放同一调用只投一次，新一步可以再发', async t => {
   const h = await harness(t)
   const args = { session: 'session-target', message: '第一条' }
@@ -222,7 +233,7 @@ test('收到 relay 的回合只能回复发送方，不能发给第三方', asyn
   )
 })
 
-test('回复只有一次，用户再发言后重新获得主动发送权', async t => {
+test('用户再发言后重新获得主动发送权', async t => {
   const h = await harness(t)
   await h.call({ session: 'session-target', message: 'ping' })
   h.step++
@@ -232,6 +243,20 @@ test('回复只有一次，用户再发言后重新获得主动发送权', async
   h.turn(h.target)
   const result = await h.call({ session: 'session-other', message: '用户让我找另一个会话' }, { speaker: h.target })
   assert.equal(result.sessionId, 'session-other')
+})
+
+test('正在跑的回合只可回复最后一个中继发送方，访客不能借中继发送消息', async t => {
+  const h = await harness(t)
+  const append = source => h.parent.session.append('user/message', { source }, { surfaceOp: 'append' })
+  const relay = senderSessionId => append({ kind: 'agent-message', form: 'relay', senderSessionId })
+  relay(h.target.id)
+  relay('session-other')
+  await assert.rejects(h.call({ session: h.target.id, message: '旧发送方' }), /only reply/)
+  await h.call({ session: 'session-other', message: '新发送方' }, { callId: 'reply' })
+  h.turn(h.parent, { kind: 'user', principal: { kind: 'guest' } })
+  relay(h.target.id)
+  await assert.rejects(h.call({ session: h.target.id, message: '访客回合' }, { callId: 'guest' }), /requires a request/)
+  assert.equal(h.target.inbox.length, 0)
 })
 
 test('中继链到上限后拒绝继续，要求用户接手', async t => {
@@ -267,6 +292,7 @@ test('目标解析：ID、标题、歧义、找不到、自己、归档与子代
   await assert.rejects(h.call({ session: '不存在的会话', message: 'c' }, { callId: 'c1' }), /No conversation matches "不存在的会话"/)
   await assert.rejects(h.call({ session: 'session-00000000', message: 'c' }, { callId: 'c2' }), /No conversation has the session ID/)
   await assert.rejects(h.call({ session: 'session-parent', message: 'c' }, { callId: 'c3' }), /cannot message itself/)
+  await assert.rejects(h.call({ session: '主会话', message: 'c' }, { callId: 'c4' }), /cannot message itself/)
 
   h.archived.push('session-other')
   h.step++
@@ -282,6 +308,42 @@ test('目标解析：ID、标题、歧义、找不到、自己、归档与子代
   h.missing.add(gone.id)
   h.step++
   await assert.rejects(h.call({ session: gone.id, message: 'g' }), /Could not open conversation/)
+})
+
+test('冷恢复失败不占已投递条数，五次并发投递仍只有四次能进收件箱', async t => {
+  const h = await harness(t)
+  h.missing.add(h.target.id)
+  await assert.rejects(h.call({ session: h.target.id, message: '失败' }), /Could not open/)
+  h.missing.clear()
+  const results = await Promise.allSettled(Array.from({ length: 5 }, (_, i) =>
+    h.call({ session: h.target.id, message: '重试' }, { callId: 'retry-' + i })))
+  assert.equal(h.target.inbox.length, 4)
+  assert.equal(results.filter(result => result.status === 'fulfilled').length, 4)
+  assert.match(results.find(result => result.status === 'rejected').reason.message, /already sent 4/)
+})
+
+test('等待冷恢复时开关、工具生命周期、调用方与本轮授权变化都会阻止旧请求', async t => {
+  for (const revoke of [
+    h => h.setEnabled(false),
+    h => h.unload(),
+    h => h.setPlan(true),
+    h => h.live.delete(h.parent.id),
+    h => h.turn(),
+    h => h.parent.session.append('user/message', {
+      source: { kind: 'agent-message', form: 'relay', senderSessionId: 'session-other' },
+    }, { surfaceOp: 'append' }),
+  ]) {
+    const h = await harness(t)
+    const { promise, resolve } = Promise.withResolvers()
+    h.resolveGate = promise
+    const pending = h.call({ session: h.target.id, message: '失效任务' })
+    await new Promise(done => setImmediate(done))
+    assert.equal(h.resolveCalls.length, 1)
+    revoke(h)
+    resolve()
+    await assert.rejects(pending, /unavailable|changed/)
+    assert.equal(h.target.inbox.length, 0)
+  }
 })
 
 test('一个回合里的投递次数有上限，下一回合重新计数', async t => {

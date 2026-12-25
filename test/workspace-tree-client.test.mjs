@@ -77,15 +77,17 @@ function loadClient() {
 }
 
 function fakeForm(value) {
+  const listeners = new Set()
   return {
     getSnapshot: () => ({ status: 'ready', value, writable: true, revision: 1 }),
-    subscribe: () => () => {},
+    subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
+    notify() { for (const fn of listeners) fn() },
     mutate: async () => true,
   }
 }
 
 async function applyClient(exports, { configForms, remote, data } = {}) {
-  const { act } = require('react-dom/test-utils')
+  const { act } = React
   const slots = new Map()
   const dictionaries = new Map()
   const menus = new Map()
@@ -214,7 +216,7 @@ async function setUp({ enabled = true, remote } = {}) {
     remote: { ohMyDsh: service },
     data: { workspaces: { list: { getSnapshot: () => ({ items: ITEMS }) } } },
   })
-  const act = require('react-dom/test-utils').act
+  const act = React.act
   const settle = async () => {
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
   }
@@ -226,7 +228,9 @@ async function setUp({ enabled = true, remote } = {}) {
     await act(async () => { button.click(); await Promise.resolve(); await Promise.resolve() })
     await settle()
   }
-  return { act, settle, calls, groups, query, clickText, service, menus: mounted.menus }
+  return { act, settle, calls, groups, query, clickText, service, menus: mounted.menus,
+    disable() { enabled = false; form.notify() },
+  }
 }
 
 test('拖动跨父树：dragover 接管、松手先预览，确认后才迁移并显示结果', async () => {
@@ -423,6 +427,49 @@ test('关掉开关后工作区菜单不显示移动入口', async () => {
     const menu = h.menus.get('oh-my-dsh.workspace-folder')
     assert.ok(menu !== undefined, '菜单贡献仍注册，但 resolve 为空')
     assert.deepEqual(menu.resolve({ workspaceId: 'w-a', path: '/repo/src/alpha', displayTitle: 'Alpha' }), [])
+  } finally {
+    dom.restore()
+  }
+})
+
+test('检查时取消或关闭开关，迟到的预览不能重新打开对话框', async () => {
+  const dom = withDom()
+  try {
+    const pending = Promise.withResolvers()
+    const h = await setUp({ remote: { folderPreview: () => pending.promise } })
+    const action = h.menus.get('oh-my-dsh.workspace-folder').resolve({ workspaceId: 'w-a', path: '/repo/src/alpha' })[0]
+    await h.act(async () => action.run())
+    await h.clickText('检查并继续')
+    await h.act(async () => {
+      document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    assert.ok(!h.query('.omd-wtDialog'))
+    await h.act(async () => pending.resolve({ ok: true, value: folderPreviewValue }))
+    assert.ok(!h.query('.omd-wtDialog'))
+    await h.act(async () => action.run())
+    await h.clickText('检查并继续')
+    assert.ok(h.query('.omd-wtDialog'))
+    await h.act(async () => h.disable())
+    assert.ok(!h.query('.omd-wtDialog'))
+    assert.equal(h.calls.folderMove.length, 0)
+  } finally {
+    dom.restore()
+  }
+})
+
+test('跨树悬停后直接松到同级行，清掉高亮并把落点交还原生排序', async () => {
+  const dom = withDom()
+  try {
+    const h = await setUp()
+    const t = transfer()
+    await h.act(async () => {
+      fire(h.groups['w-a'].row, 'dragstart', t)
+      fire(h.groups['w-b'].row, 'dragover', t)
+      assert.equal(fire(h.groups['w-sib'].row, 'drop', t).defaultPrevented, false)
+      fire(h.groups['w-a'].row, 'dragend', t)
+    })
+    assert.equal(h.query('.omd-wtTarget'), null)
+    assert.equal(h.calls.preview.length, 0)
   } finally {
     dom.restore()
   }

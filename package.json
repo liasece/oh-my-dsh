@@ -63,8 +63,8 @@
     }
   },
   "scripts": {
-    "test": "node --test --test-force-exit test/*.test.mjs",
-    "check": "for f in index.js client.js lib/shipped.js lib/agent-tools.js lib/remote.js lib/typert.js lib/service.js lib/peak-valley/index.js lib/candidates/index.js lib/drag-reference/config.js lib/workspace-status/config.js lib/workspace-move/config.js lib/workspace-move/core.js lib/workspace-move/index.js lib/workspace-move/jsonl.js lib/workspace-move/paths.js lib/workspace-move/sessions.js lib/workspace-move/tool.js lib/workspace-tree-move/config.js lib/workspace-tree-move/index.js lib/workspace-tree-move/codex.js lib/workspace-tree-move/claude.js lib/workspace-tree-move/harness-util.js lib/workspace-tree-move/paths.js lib/workspace-tree-move/running.js lib/workspace-tree-move/transaction.js lib/session-creation/index.js lib/session-creation/tool.js lib/session-messaging/index.js lib/session-messaging/tool.js; do node --check \"$f\" || exit 1; done"
+    "test": "node --test test/*.test.mjs",
+    "check": "for f in index.js client.js lib/shipped.js lib/agent-tools.js lib/remote.js lib/typert.js lib/service.js lib/peak-valley/index.js lib/peak-valley/period.js lib/peak-valley/state.js lib/candidates/index.js lib/candidates/candidates.js lib/drag-reference/config.js lib/workspace-status/config.js lib/workspace-move/config.js lib/workspace-move/core.js lib/workspace-move/index.js lib/workspace-move/jsonl.js lib/workspace-move/paths.js lib/workspace-move/sessions.js lib/workspace-move/tool.js lib/workspace-tree-move/config.js lib/workspace-tree-move/index.js lib/workspace-tree-move/codex.js lib/workspace-tree-move/claude.js lib/workspace-tree-move/harness-util.js lib/workspace-tree-move/paths.js lib/workspace-tree-move/running.js lib/workspace-tree-move/transaction.js lib/session-creation/index.js lib/session-creation/tool.js lib/session-messaging/index.js lib/session-messaging/tool.js; do node --check \"$f\" || exit 1; done"
   },
   "peerDependencies": {
     "@deepseek-ai/schemastery": "~3.20.0"

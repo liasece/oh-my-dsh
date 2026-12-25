@@ -6,6 +6,7 @@
  * 拒绝或不完整状态都不能留下半套数据。
  */
 import assert from 'node:assert/strict'
+import { writeFileSync } from 'node:fs'
 import { constants, zstdCompressSync } from 'node:zlib'
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -232,7 +233,7 @@ test('旧目录里不属于任何会话的文件不会被丢掉', async (t) => {
   const record = { id: 'ws-1', title: 'old', path: oldPath, sessionIds: [] }
   const plan = await planWorkspaceMove({ sessionsRoot: root, record, targetPath: newPath })
   const report = await applyWorkspaceMove(plan, { backupRoot: join(base, 'backups'), stamp: 'stamp-4', writeRecord: async () => {} })
-  const leftover = join(base, 'backups', 'stamp-4', `${plan.fromKey}-leftover`, 'notes.txt')
+  const leftover = join(report.backupDir, 'notes.txt')
   assert.equal(await readFile(leftover, 'utf8'), 'keep me')
   assert.ok(report.backupDir.length > 0)
 })
@@ -476,4 +477,62 @@ test('运行判定：认不出的 Agent 状态按在跑处理，不冒进', asyn
     error => error.code === 'live-sessions',
     '状态不可识别时不能当作空闲放行',
   )
+})
+
+test('写记录失败时只撤销本次创建的目录，源目录的遗留文件和目标原有数据都在', async t => {
+  const { base, root, oldPath, newPath, directory } = await fixture(t)
+  const target = projectDir(root, newPath)
+  await mkdir(join(target, 'session-aaa'), { recursive: true })
+  await writeFile(join(target, 'session-aaa', 'session.jsonl'), 'original')
+  await writeFile(join(directory, 'notes'), 'keep')
+  const plan = await planWorkspaceMove({ sessionsRoot: root, record: { path: oldPath }, targetPath: newPath })
+  await assert.rejects(applyWorkspaceMove(plan, {
+    backupRoot: join(base, 'backups'), stamp: 'failed',
+    writeRecord: async () => { throw new Error('storage offline') },
+  }), /storage offline/)
+  assert.deepEqual((await readdir(directory)).sort(), ['notes', 'session-aaa', 'session-bbb'])
+  assert.deepEqual(await readdir(target), ['session-aaa'])
+  assert.equal(await readFile(join(target, 'session-aaa', 'session.jsonl'), 'utf8'), 'original')
+})
+
+test('计划生成后目标出现同名会话，执行不得覆盖或删除它', async t => {
+  const { base, root, oldPath, newPath, directory } = await fixture(t)
+  const plan = await planWorkspaceMove({ sessionsRoot: root, record: { path: oldPath }, targetPath: newPath })
+  const dir = join(plan.toDirectory, 'session-bbb')
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'session.v4.jsonl.zstd'), 'another writer')
+  await assert.rejects(applyWorkspaceMove(plan, {
+    backupRoot: join(base, 'backups'), stamp: 'conflict', writeRecord: async () => {},
+  }))
+  assert.deepEqual((await readdir(directory)).sort(), ['session-aaa', 'session-bbb'])
+  assert.deepEqual(await readdir(plan.toDirectory), ['session-bbb'])
+  assert.equal(await readFile(join(dir, 'session.v4.jsonl.zstd'), 'utf8'), 'another writer')
+})
+
+test('项目目录名有损：拒绝把不同 cwd 的日志一起挪走，也拒绝源目标共用项目键', async t => {
+  const { root, oldPath, newPath, directory } = await fixture(t)
+  const nested = join(oldPath, 'other')
+  const flat = oldPath + '-other'
+  await mkdir(nested)
+  await mkdir(flat)
+  assert.equal(projectKey(nested), projectKey(flat))
+  await assert.rejects(planWorkspaceMove({ sessionsRoot: root, record: { path: nested }, targetPath: flat }), /项目键/)
+  await writeFile(join(directory, 'session-aaa', 'session.v4.jsonl.zstd'), makeLog(headerFor('session-aaa', flat), []))
+  await assert.rejects(planWorkspaceMove({ sessionsRoot: root, record: { path: oldPath }, targetPath: newPath }), /cwd/)
+})
+
+test('复制期间旧日志又被写入，即使此时回合已经结束也不能切换记录', async t => {
+  const { base, root, oldPath, newPath, directory } = await fixture(t)
+  const plan = await planWorkspaceMove({ sessionsRoot: root, record: { path: oldPath }, targetPath: newPath })
+  const log = join(directory, 'session-aaa', 'session.v4.jsonl.zstd')
+  const latest = makeLog(headerFor('session-aaa', oldPath), [[{ type: 'turn/end', seq: 10 }]])
+  let writes = 0
+  await assert.rejects(applyWorkspaceMove(plan, {
+    backupRoot: join(base, 'backups'), stamp: 'update',
+    onProgress: ({ moved }) => { if (moved === 1) writeFileSync(log, latest) },
+    writeRecord: async () => { writes++ },
+  }), /迁移期间/)
+  assert.equal(writes, 0)
+  assert.deepEqual(await readFile(log), latest)
+  await assert.rejects(readdir(plan.toDirectory), { code: 'ENOENT' })
 })

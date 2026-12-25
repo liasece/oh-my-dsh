@@ -101,13 +101,14 @@ async function harness(t) {
     agents: {
       get: id => env.live.get(id),
       list: () => [...env.live.values()],
-      turnBoundaryOf: () => ({ lastStepStartSeq: env.step }),
+      turnBoundaryOf: session => ({ lastStepStartSeq: env.step, lastTurn: session.events.filter(event => event.type === 'turn/start').length }),
       async create(options) {
         env.creations.push(options)
         const child = makeAgent(options.sessionId, options.meta)
         await options.setup(child.ctx, child)
         env.live.set(child.id, child)
         bus.emit('agent/created', { agent: child })
+        env.onCreated?.()
         return { agent: child }
       },
     },
@@ -266,6 +267,21 @@ test('其他已有项目按名字、路径或 ID 匹配，扩大可写范围需�
   await assert.rejects(h.call({ ...args, workspace: home.title }), /Several projects/)
 })
 
+test('审批等待期间项目路径、可写根或当前回合变化，旧审批不再适用', async t => {
+  for (const change of [
+    h => { h.workspaces[1].path = h.workspaces[0].path },
+    h => { h.extraRoots.splice(0, 1) },
+    h => { h.turn() },
+  ]) {
+    const h = await harness(t)
+    h.extraRoots = [h.parent.session.cwd]
+    h.approval = 'allowed-once'
+    h.onApproval = () => change(h)
+    await assert.rejects(h.call({ prompt: '检查任务', workspace: 'docs' }), /changed/)
+    assert.equal(h.creations.length, 0)
+  }
+})
+
 test('符号链接指向沙箱外的项目仍走原来的审批', async t => {
   const h = await harness(t)
   const [home, other] = h.workspaces
@@ -274,6 +290,26 @@ test('符号链接指向沙箱外的项目仍走原来的审批', async t => {
   other.path = link
   await assert.rejects(h.call({ prompt: '编写索引', workspace: link }), /not approved/)
   assert.equal(h.creations.length, 0)
+})
+
+test('工作区归属仍在但登记路径已超出当前沙箱时，不能沿用旧目录的写权限', async t => {
+  const h = await harness(t)
+  const [home, other] = h.workspaces
+  home.sessionIds = []
+  other.sessionIds.push(h.parent.id)
+  await assert.rejects(h.call(), /not approved/)
+  assert.equal(h.creations.length, 0)
+})
+
+test('普通会话已建好但项目刚被迁移时，不再挂入错误项目或投递任务', async t => {
+  const h = await harness(t)
+  const [home, other] = h.workspaces
+  h.onCreated = () => { home.path = other.path }
+  const result = await h.call()
+  assert.equal(result.started, false)
+  assert.match(result.error, /changed/)
+  assert.deepEqual(home.sessionIds, [h.parent.id])
+  assert.equal(h.live.get(result.sessionId).inbox.length, 0)
 })
 
 test('已获写权限的目标项目直接使用，等待批准时收紧权限不会留下越权会话', async t => {

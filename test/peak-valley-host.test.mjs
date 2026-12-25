@@ -1,15 +1,10 @@
 /**
  * 峰谷动态的宿主半边契约测试（并入 oh-my-dsh 后）。
  *
- * 与原 dsh-peak-valley-model 的 host.test.mjs 同一批用例，只改了两处接缝：
- * 配置换成 `config.peakValley` 这一段，写入形状变成 `{ peakValley: { … } }`。
- *
- * 语义：插件不再是模型，也不再参与模型选择。它只是
- *   - 一个布尔开关；
- *   - 一条请求期规则：开 → 换成当前时段的真实路由，关 → 完全放行。
+ * 宿主只允许在轮次之间写本会话的模型位，不能改请求或全局默认模型。
  */
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import test, { afterEach } from 'node:test'
 import * as plugin from '../lib/peak-valley/index.js'
 import { readConfig } from '../lib/peak-valley/index.js'
 
@@ -25,13 +20,16 @@ const CFG = {
   ],
 }
 
-/** 假宿主：只记录事件监听。 */
-function fakeCtx({ agents, controller, settings, llm } = {}) {
+const cleanups = []
+afterEach(() => cleanups.splice(0).forEach(dispose => dispose()))
+
+/** 模拟宿主的模型位、事件监听与插件卸载。 */
+function fakeCtx({ agents, controller, settings, llm, legacy = false } = {}) {
   const listeners = []
-  const timers = []
+  const disposers = []
   const ctx = {
     listeners,
-    timers,
+    dispose: () => disposers.splice(0).forEach(dispose => dispose()),
     logger: { debug: () => {}, warn: () => {}, error: () => {}, info: () => {} },
     on: (name, listener, options) => {
       listeners.push({ name, listener, options })
@@ -39,15 +37,26 @@ function fakeCtx({ agents, controller, settings, llm } = {}) {
     },
     effect: (factory) => {
       const disposer = factory()
+      if (typeof disposer === 'function') disposers.push(disposer)
       return typeof disposer === 'function' ? disposer : () => {}
-    },
-    // 对齐巡检用固定间隔；测试里只记录装了定时器，不真的跑。
-    setInterval: (fn, ms) => {
-      timers.push({ fn, ms })
-      return 0
     },
     fiber: { entry: { options: { id: 'oh-my-dsh' } } },
     get: (name) => {
+      if (name === 'agents' && agents && controller && !legacy) {
+        return {
+          ...agents,
+          list: () => agents.list().map(agent => agent.model ? agent : ({
+            session: agent.session,
+            model: {
+              current: () => agent.session.selection,
+              select: selection => {
+                agent.session.selection = selection
+                return controller.selectModel({ sessionId: agent.session.id, ...selection })
+              },
+            },
+          })),
+        }
+      }
       if (name === 'agents') return agents
       if (name === 'sessionController') return controller
       if (name === 'settings') return settings
@@ -55,7 +64,8 @@ function fakeCtx({ agents, controller, settings, llm } = {}) {
       return undefined
     },
   }
-  return { ctx, listeners, timers }
+  cleanups.push(ctx.dispose)
+  return { ctx, listeners }
 }
 
 /** 造一个会话替身，供对齐巡检使用。 */
@@ -66,9 +76,6 @@ function fakeSession({ id = 's1', origin = 'primary', selection } = {}) {
     header: { origin },
     get selection() { return state.selection },
     set selection(next) { state.selection = next },
-    snapshotEvents: () =>
-      state.selection === undefined ? [] : [{ type: 'model/selection', data: state.selection }],
-    requestHeader: () => undefined,
   }
 }
 
@@ -79,34 +86,6 @@ function fakeSettings() {
     updates,
     async update(ns, patch) {
       updates.push({ ns, patch })
-    },
-  }
-}
-
-/** 模拟一次 agent/request：内层返回会话自己选的模型。 */
-async function runRequest(listeners, selection, agent, step) {
-  const entry = listeners.find((item) => item.name === 'agent/request')
-  assert.ok(entry !== undefined, '必须监听 agent/request')
-  const payload = {
-    step,
-    agent: agent ?? { session: { id: 's1', header: { origin: 'primary' } } },
-  }
-  const next = async () => ({ ...selection, maxTokens: 123 })
-  return entry.listener(payload, next)
-}
-
-/** 一个跟随开关的可变配置：模拟 volatile 引用对象。 */
-function liveConfig(initial = CFG) {
-  let current = { ...initial }
-  return {
-    set(next) {
-      current = { ...current, ...next }
-    },
-    config: {
-      get sessions() { return { get: () => current.sessions } },
-      get timeZone() { return current.timeZone },
-      get peakRoute() { return { get: () => current.peakRoute } },
-      get offPeakRoute() { return { get: () => current.offPeakRoute } },
     },
   }
 }
@@ -196,13 +175,6 @@ test('对齐跳过子代理会话', async () => {
   plugin.apply(ctx, CFG)
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(calls.length, 0)
-})
-
-test('装了周期对齐的定时器，且随插件卸载清掉', () => {
-  const { ctx } = fakeCtx()
-  plugin.apply(ctx, CFG)
-  // 用 ctx.effect 包住的 interval：这里只验证 apply 期间确实申请了定时器。
-  assert.ok(Array.isArray(ctx.timers))
 })
 
 test('用户手动换模型 → 只关掉这个会话', async () => {
@@ -578,4 +550,94 @@ test('只改 reasoningEffort 也算用户手动接管，不会一直被拉回时
 
   assert.equal(settings.updates.length, 1, '只改 effort 也是用户拿回控制权')
   assert.deepEqual(settings.updates[0].patch, { peakValley: { sessions: {} } })
+})
+
+test('没有会话专用写入口时不能改动全局默认模型', async () => {
+  const calls = []
+  const session = fakeSession({ selection: PEAK })
+  session.snapshotEvents = () => [{ type: 'model/selection', data: PEAK }]
+  const controller = { selectModel: request => calls.push(request) }
+  const { ctx } = fakeCtx({ agents: { list: () => [{ session }] }, controller, legacy: true })
+  plugin.apply(ctx, { ...CFG, peakWindows: [] })
+  await new Promise(resolve => setImmediate(resolve))
+  ctx.dispose()
+  assert.deepEqual(calls, [])
+})
+
+for (const action of ['关闭会话开关', '关闭功能', '开始轮次', '卸载插件', '释放会话', '手动选择其他模型', '重复触发对齐']) {
+  test('校验模型期间' + action + '，不会过期写入或重复写入', async () => {
+    const writes = []
+    const session = fakeSession({ selection: PEAK })
+    const agent = { session, model: { current: () => session.selection, select: value => writes.push(value) } }
+    const ready = Promise.withResolvers()
+    let checks = 0
+    const llm = { resolveCallConfig: () => { checks++; return ready.promise } }
+    const settings = fakeSettings()
+    const { ctx, listeners } = fakeCtx({ agents: { list: () => [agent] }, llm, settings })
+    const config = { ...CFG, peakWindows: [] }
+    plugin.apply(ctx, config)
+    await new Promise(resolve => setImmediate(resolve))
+    const notify = (name, ...args) => listeners.find(item => item.name === name)?.listener(...args)
+    if (action === '关闭会话开关') config.sessions = {}
+    if (action === '关闭功能') config.enabled = false
+    if (action === '开始轮次') notify('session/event', session, { type: 'turn/start' })
+    if (action === '卸载插件') ctx.dispose()
+    if (action === '手动选择其他模型') session.selection = { provider: 'manual', model: 'manual' }
+    if (action === '释放会话') notify('agent/disposed', { agent })
+    if (action === '重复触发对齐') notify('settings/document-updated', 'oh-my-dsh')
+    await new Promise(resolve => setImmediate(resolve))
+    ready.resolve()
+    await new Promise(resolve => setImmediate(resolve))
+    ctx.dispose()
+    assert.equal(checks, 1)
+    assert.equal(settings.updates.length, action === '手动选择其他模型' ? 1 : 0)
+    assert.deepEqual(writes, action === '重复触发对齐' ? [OFF] : [])
+  })
+}
+
+test('两个新会话继承后同时手动换模型，后续巡检不会重新开启或互相覆盖', async () => {
+  const sessions = ['one', 'two'].map(id => {
+    const session = fakeSession({ id, selection: OFF })
+    session.header.createdAt = 20
+    return session
+  })
+  const cfg = { ...CFG, peakWindows: [], sessions: {}, lastToggle: { on: true, at: 10 } }
+  const writes = []
+  const { ctx, listeners } = fakeCtx({
+    agents: { list: () => sessions.map(session => ({ session })) },
+    controller: { selectModel: request => writes.push(request) },
+    settings: { async update(_, patch) { await Promise.resolve(); Object.assign(cfg, patch.peakValley) } },
+  })
+  plugin.apply(ctx, cfg)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(cfg.sessions, { one: true, two: true })
+  for (const session of sessions) {
+    session.selection = PEAK
+    listeners.find(item => item.name === 'session/event').listener(session, { type: 'model/selection', data: PEAK })
+  }
+  await new Promise(resolve => setImmediate(resolve))
+  listeners.find(item => item.name === 'settings/document-updated').listener('oh-my-dsh')
+  await new Promise(resolve => setImmediate(resolve))
+  ctx.dispose()
+  assert.deepEqual(writes, [])
+  assert.deepEqual(cfg.sessions, { one: false, two: false })
+  assert.equal(plugin.stateForSession(cfg, 'three', 30), true)
+})
+
+test('不会把子代理或在等待时已经关闭的继承状态写进配置', async () => {
+  const primary = fakeSession({ selection: OFF })
+  const child = fakeSession({ id: 'child', origin: 'subagent', selection: OFF })
+  primary.header.createdAt = child.header.createdAt = 10
+  const settings = fakeSettings()
+  const { ctx } = fakeCtx({ agents: { list: () => [{ session: primary }, { session: child }] }, settings })
+  const cfg = { ...CFG, sessions: {}, lastToggle: { on: true, at: 1 } }
+  plugin.apply(ctx, cfg)
+  cfg.lastToggle = { on: false, at: 11 }
+  await new Promise(resolve => setImmediate(resolve))
+  cfg.lastToggle = { on: true, at: 1 }
+  primary.header.createdAt = 0
+  await ctx.listeners.find(item => item.name === 'settings/document-updated').listener('oh-my-dsh')
+  await new Promise(resolve => setImmediate(resolve))
+  ctx.dispose()
+  assert.deepEqual(settings.updates, [])
 })

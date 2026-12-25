@@ -84,10 +84,11 @@ function loadClient() {
     if (specifier === 'react') return React
     if (specifier === 'react/jsx-runtime') return require('react/jsx-runtime')
     if (specifier === 'react-dom') return require('react-dom')
+    if (specifier === 'react-dom/client') return require('react-dom/client')
     if (specifier === 'zod') return require('zod')
     if (specifier === '@deepseek-ai/dsh-client-ui-primitives') {
       return {
-        MenuSurface: ({ children, ...rest }) => React.createElement('div', rest, children),
+        MenuSurface: React.forwardRef((props, ref) => React.createElement('div', { ...props, ref })),
         IconSettingsOutlineRegular: (props) => React.createElement('svg', { 'data-icon': 'settings', ...props }),
         IconCloseOutlineRegular: (props) => React.createElement('svg', { 'data-icon': 'close', ...props }),
       }
@@ -160,7 +161,7 @@ async function applyClient(exports, { configForms, remote, data } = {}) {
       return done
     },
   }
-  await exports.apply(ctx)
+  await React.act(async () => { await exports.apply(ctx) })
   return { slots, dictionaries }
 }
 
@@ -172,7 +173,7 @@ async function mount(Component, props) {
   const root = createRoot(container)
   const act = async (body) => {
     let result
-    await require('react-dom/test-utils').act(async () => {
+    await React.act(async () => {
       result = body === undefined ? undefined : await body()
     })
     return result
@@ -912,6 +913,28 @@ test('拖动引用：宿主落区下按 elementsFromPoint 的顶层元素认本�
 
     assert.equal(sessionInput.inserted.length, 1)
     assert.equal(hostDrops, 0, '认出来源后要截住宿主落区')
+    await ui.unmount()
+  } finally {
+    dom.restore()
+  }
+})
+
+test('松手时拒绝已移除的会话，普通复制的文本即使和会话 ID 相等也不转成引用', async () => {
+  const dom = withDom()
+  try {
+    const byId = { s2: { id: 's2', displayTitle: '已有会话' } }
+    const sessionInput = fakeSessionInput()
+    const { ui } = await setUp({ sessionInput, byId })
+    const { row, input, fire } = buildDom({ rowKey: 'session:s2', sessionId: 's1' })
+    await ui.act(() => {
+      assert.equal(fire(input, 'drop', fakeTransfer('s2', 'copy')).defaultPrevented, false)
+      fire(row, 'dragstart')
+      fire(input, 'dragover')
+      delete byId.s2
+      fire(input, 'drop')
+    })
+    assert.deepEqual(sessionInput.inserted, [])
+    assert.match(sessionInput.notices[0].text, /已经不在列表里/)
     await ui.unmount()
   } finally {
     dom.restore()

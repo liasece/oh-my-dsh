@@ -1,153 +1,191 @@
 #!/usr/bin/env python3
-"""把三个旧插件的 profile 配置迁移成 oh-my-dsh 的一段。
+"""将旧 profile 的顶层峰谷配置和三个旧包迁移到 oh-my-dsh。
 
-用法：
-    python3 tools/migrate-profile.py <profile 目录> [--dry-run]
-
-只改两处：
-  1. cordis.patch.yml：删掉 `- id: peak-valley-model` 那一行，换成 `- id: oh-my-dsh`，
-     把原来的开关状态（sessions / lastToggle）原样搬到 `peakValley` 下面。
-  2. package.json：dependencies 里的三个 link: 换成 oh-my-dsh，
-     dsh.profile.bundles 里的三个包名合并成一个。
+请先退出 DSH，备份 cordis.patch.yml 和 package.json。仅支持旧 profile 的
+顶层「- id:」行和两空格缩进的配置，不处理 bundle 自身的 insert 补丁。
 """
 
 from __future__ import annotations
 
+import argparse
 import json
+import os
 import re
-import sys
+import shutil
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 NEW_ID = 'oh-my-dsh'
-NEW_NAME = 'oh-my-dsh'
 OLD_IDS = ('peak-valley-model', 'dsh-peak-valley-model')
 OLD_PACKAGES = ('dsh-peak-valley-model', 'dsh-prompt-candidates', 'dsh-prompt-history')
 SOURCE = 'link:' + str(Path(__file__).resolve().parent.parent)
 
 
-def find_peak_block(lines: list[str]) -> tuple[int, int]:
-    """返回旧峰谷行的 [start, end) 行号（end 指向下一个顶层 `- ` 行）。"""
-    start = None
+def check_sessions(value: str, children: list[str]) -> None:
+    """只迁移可核对的会话开关表，拒绝空值、列表和非布尔值。"""
+    entries = [line for line in children if line.strip() and not line.lstrip().startswith('#')]
+    if value:
+        if entries or not (value.startswith('{') and value.endswith('}')):
+            raise ValueError('sessions 应是会话开关表')
+        content = value[1:-1].strip()
+        entries = content.split(',') if content else []
+    elif not entries:
+        raise ValueError('空会话表应写成 sessions: {}')
+    elif any(not re.match(r'^      \S', entry) for entry in entries):
+        raise ValueError('sessions 中的会话开关缩进不正确')
+    seen = set()
+    for entry in entries:
+        match = re.fullmatch(r"""\s*(['"]?)([\w.-]+)\1:\s*(?:true|false)\s*(?:#.*)?""", entry)
+        if not match or match[2] in seen:
+            raise ValueError('sessions 内有重复的会话或无效的开关')
+        seen.add(match[2])
+
+
+def peak_config(lines: list[str]) -> list[str]:
+    """保留原有字段及其子行，旧 enabled 和 timeline 的语义已废弃。"""
+    fields = {}
+    key = None
+    for line in lines:
+        if not line.strip() or line.lstrip().startswith('#'):
+            if key:
+                fields[key].append(line)
+            continue
+        if line.startswith('      ') or (key in ('timeline', 'peakWindows') and line.startswith('    - ')):
+            if not key:
+                raise ValueError('峰谷配置缩进不正确')
+            fields[key].append(line)
+            continue
+        match = re.fullmatch(r'    ([\w-]+):(?:[ \t]+(.*))?', line.rstrip())
+        if not match or match[1] in fields:
+            raise ValueError('峰谷配置字段重复或格式不支持')
+        key = match[1]
+        fields[key] = [line]
+    if 'sessions' not in fields:
+        raise ValueError('旧配置里没有 sessions，无法确认开关状态')
+    header, *children = fields['sessions']
+    check_sessions(header.split(':', 1)[1].split('#', 1)[0].strip(), children)
+    return ['  ' + line for key, block in fields.items() if key not in ('enabled', 'timeline')
+            for line in block if line.strip()]
+
+
+def migrate_patch(text: str) -> str:
+    lines = text.splitlines(keepends=True)
+    starts = []
     for index, line in enumerate(lines):
-        if line.rstrip() == f'- id: {OLD_IDS[0]}':
-            start = index
-            break
-    if start is None:
-        raise SystemExit('没找到 `- id: peak-valley-model` 行，先确认这个 profile 里还装着旧插件')
-    end = len(lines)
-    for index in range(start + 1, len(lines)):
-        if lines[index].startswith('- '):
-            end = index
-            break
-    return start, end
-
-
-def peak_config_body(lines: list[str], start: int, end: int) -> list[str]:
-    """取出旧行 `config:` 下面的内容（保持原缩进，去掉空行）。"""
-    body_start = None
-    for index in range(start, end):
-        if lines[index].rstrip() == '  config:':
-            body_start = index + 1
-            break
-    if body_start is None:
-        return []
-    body = [line for line in lines[body_start:end] if line.strip()]
-    # 去掉文件里最后那一行的分隔空行已经在上面过滤掉。
-    return body
-
-
-def strip_legacy(body: list[str]) -> list[str]:
-    """删掉旧 schema 里已经不存在（或含义变了）的字段：enabled、timeline。"""
-    kept: list[str] = []
-    skipping = False
-    for line in body:
-        indent = len(line) - len(line.lstrip())
-        if indent == 4 and re.match(r'^    (enabled|timeline):', line):
-            skipping = True
+        match = re.fullmatch(r"""( *)- id: +(['"]?)([\w-]+)\2(?: +#.*)?""", line.rstrip())
+        if not match:
             continue
-        if skipping:
-            # 跳过这个字段的子行，直到回到同级或更外层。
-            if indent > 4:
-                continue
-            skipping = False
-        kept.append(line)
-    return kept
-
-
-def indent(lines: list[str], extra: int) -> list[str]:
-    return [(' ' * extra + line) if line.strip() else line for line in lines]
-
-
-def build_row(body: list[str]) -> list[str]:
-    row = [
-        f'- id: {NEW_ID}',
-        f'  name: {NEW_NAME}',
-        '  config:',
-        '    peakValley:',
-        '      enabled: true',
+        if match[3] == NEW_ID:
+            raise ValueError('补丁已有 oh-my-dsh，请先核对现有配置')
+        if match[3] in ('prompt-candidates', 'prompt-history', *OLD_PACKAGES[1:]):
+            raise ValueError('补丁另有候选或历史配置行，需要手动合并')
+        if match[3] in OLD_IDS:
+            if match[1]:
+                raise ValueError('仅支持顶层的峰谷配置行')
+            starts.append(index)
+    if len(starts) != 1:
+        raise ValueError('需要且只能有一个旧峰谷配置行')
+    start = starts[0]
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith('- ')), len(lines))
+    row = lines[start + 1:end]
+    configs = [i for i, line in enumerate(row) if re.match(r'^  config:', line)]
+    if len(configs) != 1 or not re.fullmatch(r'  config:(?: +#.*)?', row[configs[0]].rstrip()):
+        raise ValueError('需要且只能有一个分行的 config 配置')
+    body_start = configs[0] + 1
+    body_end = body_start
+    while body_end < len(row):
+        line = row[body_end]
+        if line.strip() and not line.lstrip().startswith('#') and not line.startswith('    '):
+            if not re.match(r'^  [\w-]+:', line):
+                raise ValueError('config 缩进或结构不支持')
+            break
+        body_end += 1
+    body = peak_config(row[body_start:body_end])
+    newline = '\r\n' if lines[start].endswith('\r\n') else '\n'
+    # 只替换 config 的值，行级的 disabled 等选项仍归 Cordis。
+    row[body_start:body_end] = [
+        '    peakValley:' + newline, '      enabled: true' + newline,
+        *(line.rstrip('\r\n') + newline for line in body),
+        '    candidates:' + newline, '      enabled: true' + newline,
+        '      maxSuggestions: 2' + newline, '      historyMessages: 12' + newline,
     ]
-    row += indent(body, 2)
-    row += [
-        '    candidates:',
-        '      enabled: true',
-        '      maxSuggestions: 2',
-        '      historyMessages: 12',
-        '    history:',
-        '      enabled: true',
-        '      limit: 100',
-        '',
-    ]
-    return row
+    row = [line for line in row if not line.startswith('  name:')]
+    header = [f'- id: {NEW_ID}{newline}', f'  name: {NEW_ID}{newline}']
+    return ''.join(lines[:start] + header + row + lines[end:])
 
 
-def migrate_patch(path: Path) -> None:
-    text = path.read_text()
-    lines = text.splitlines()
-    start, end = find_peak_block(lines)
-    body = strip_legacy(peak_config_body(lines, start, end))
-    if not any(re.match(r'^\s+sessions:', line) for line in body):
-        raise SystemExit('旧行里没有 sessions：拒绝在没有确认开关状态的情况下迁移')
-
-    row = build_row(body)
-    merged = lines[:start] + row + lines[end:]
-    # 收一下因为删行留下的连续空行。
-    cleaned: list[str] = []
-    for line in merged:
-        if line.strip() == '' and cleaned and cleaned[-1].strip() == '':
-            continue
-        cleaned.append(line)
-    path.write_text('\n'.join(cleaned) + '\n')
-
-
-def migrate_package(path: Path) -> None:
-    data = json.loads(path.read_text())
-    dependencies = data.get('dependencies') or {}
+def migrate_package(text: str) -> str:
+    data = json.loads(text)
+    if not isinstance(data, dict) or not isinstance(data.get('dependencies', {}), dict):
+        raise ValueError('package.json 或 dependencies 不是对象')
+    dependencies = data.setdefault('dependencies', {})
+    dsh = data.get('dsh')
+    profile = dsh.get('profile') if isinstance(dsh, dict) else None
+    bundles = profile.get('bundles') if isinstance(profile, dict) else None
+    if not isinstance(bundles, list) or not all(isinstance(item, str) for item in bundles):
+        raise ValueError('package.json 的 dsh.profile.bundles 必须是包名列表')
+    if not any(item in OLD_PACKAGES for item in bundles):
+        raise ValueError('dsh.profile.bundles 中没有旧插件')
+    if NEW_ID in dependencies and dependencies[NEW_ID] != SOURCE:
+        raise ValueError('已存在来源不同的 oh-my-dsh 依赖')
     for package in OLD_PACKAGES:
         dependencies.pop(package, None)
     dependencies[NEW_ID] = SOURCE
-    data['dependencies'] = dict(sorted(dependencies.items()))
-    bundles = ((data.get('dsh') or {}).get('profile') or {}).get('bundles')
-    if bundles is None:
-        raise SystemExit('package.json 里没有 dsh.profile.bundles')
-    replaced = [NEW_ID if item in OLD_PACKAGES else item for item in bundles]
-    # 去重，但保留第一次出现的位置。
-    seen: set[str] = set()
-    data['dsh']['profile']['bundles'] = [
-        item for item in replaced if not (item in seen or seen.add(item))
-    ]
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n')
+    merged = []
+    for item in bundles:
+        if item in OLD_PACKAGES or item == NEW_ID:
+            if NEW_ID in merged:
+                continue
+            item = NEW_ID
+        merged.append(item)
+    profile['bundles'] = merged
+    return json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + '\n'
+
+
+def migrate(profile: Path, dry_run: bool) -> None:
+    patch = profile / 'cordis.patch.yml'
+    package = profile / 'package.json'
+    for path in (patch, package):
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f'{path} 必须是普通文件')
+    original = {path: path.read_bytes() for path in (patch, package)}
+    updated = {
+        patch: migrate_patch(original[patch].decode('utf-8')).encode('utf-8'),
+        package: migrate_package(original[package].decode('utf-8')).encode('utf-8'),
+    }
+    if dry_run:
+        return
+
+    # 同目录准备好两个文件再替换。两个文件无法一次原子提交，第二次替换失败就恢复补丁。
+    with TemporaryDirectory(dir=profile, prefix='.oh-my-dsh-') as directory:
+        temp = Path(directory)
+        backup = temp / 'original'
+        shutil.copy2(patch, backup)
+        for path, content in updated.items():
+            staged = temp / path.name
+            staged.write_bytes(content)
+            shutil.copymode(path, staged)
+        if any(path.is_symlink() or path.read_bytes() != before for path, before in original.items()):
+            raise ValueError('准备迁移时配置发生变化，请重新核对')
+        os.replace(temp / patch.name, patch)
+        try:
+            os.replace(temp / package.name, package)
+        except BaseException:
+            os.replace(backup, patch)
+            raise
 
 
 def main() -> None:
-    if len(sys.argv) < 2:
-        raise SystemExit(__doc__)
-    profile = Path(sys.argv[1]).expanduser()
-    for name in ('cordis.patch.yml', 'package.json'):
-        if not (profile / name).exists():
-            raise SystemExit(f'{profile / name} 不存在')
-    migrate_patch(profile / 'cordis.patch.yml')
-    migrate_package(profile / 'package.json')
-    print(f'迁移完成：{profile}')
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument('profile', type=Path, help='旧 profile 目录')
+    parser.add_argument('--dry-run', action='store_true', help='检查两个文件，不写入')
+    args = parser.parse_args()
+    profile = args.profile.expanduser()
+    try:
+        migrate(profile, args.dry_run)
+    except (OSError, ValueError) as error:
+        raise SystemExit(f'迁移失败：{error}') from None
+    print(f'预检通过，未写入：{profile}' if args.dry_run else f'迁移完成：{profile}')
 
 
 if __name__ == '__main__':
