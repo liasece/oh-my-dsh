@@ -139,7 +139,8 @@ window.__ModuleLoader__.load({
               title: { type: 'string' },
               path: { type: 'string' },
               sessionCount: { type: 'number', description: '登记在这个工作区里的会话数。' },
-              liveCount: { type: 'number', description: '其中有会话正在运行的数量；大于 0 时不能迁移。' },
+              liveCount: { type: 'number', description: '其中有会话正在跑回合的数量；大于 0 时不能迁移。' },
+              residentCount: { type: 'number', description: '其中有会话只被加载着、当前没跑回合的数量；不挡迁移，但迁完要重启 DSH 才能继续在这些会话里对话。' },
             },
             required: ['id', 'title', 'path', 'sessionCount'],
           },
@@ -360,9 +361,10 @@ window.__ModuleLoader__.load({
                 path: z.string(),
                 sessionCount: z.number(),
                 liveCount: z.number().optional(),
+                residentCount: z.number().optional(),
               })),
             })),
-            description: '工作区列表；有会话正在运行的工作区带上 liveCount。',
+            description: '工作区列表；有会话正在跑回合的工作区带上 liveCount，只被加载着的带上 residentCount。',
             jsonSchema: WORKSPACES_RESULT_JSON,
           },
         },
@@ -403,6 +405,7 @@ window.__ModuleLoader__.load({
               bytes: z.number().optional(),
               backupDir: z.string().optional(),
               reindexed: z.boolean().optional(),
+              resident: z.array(z.string()).optional(),
             })),
             description: '迁移报告；ok 为 false 时带原因码，工作区保持原样。',
             jsonSchema: MOVE_RESULT_JSON,
@@ -469,6 +472,7 @@ window.__ModuleLoader__.load({
               bytes: z.number().optional(),
               backupDir: z.string().optional(),
               reindexed: z.boolean().optional(),
+              resident: z.array(z.string()).optional(),
             })),
             description: '迁移报告；ok 为 false 时带原因码，已做的写入会回滚。',
             jsonSchema: TREE_MOVE_RESULT_JSON,
@@ -535,6 +539,7 @@ window.__ModuleLoader__.load({
               bytes: z.number().optional(),
               backupDir: z.string().optional(),
               reindexed: z.boolean().optional(),
+              resident: z.array(z.string()).optional(),
             })),
             description: '迁移报告；ok 为 false 时带原因码，已做的写入会回滚。',
             jsonSchema: TREE_MOVE_RESULT_JSON,
@@ -2472,8 +2477,9 @@ window.__ModuleLoader__.load({
       'loadFailed': '读取工作区失败：{error}',
       'unavailable': '当前部署没有提供工作区注册表，无法修改工作区目录。',
       'sessionCount': '{n} 个会话',
-      'liveCount': '有 {n} 个会话正在运行',
-      'idle': '没有会话在运行',
+      'liveCount': '有 {n} 个会话正在跑',
+      'residentCount': '{n} 个会话已加载但空闲',
+      'idle': '没有会话在跑',
       'change': '修改目标目录',
       'newPath': '新目录',
       'pathPlaceholder': '/Users/you/src/your-project',
@@ -2488,6 +2494,7 @@ window.__ModuleLoader__.load({
       'movedZero': '已改到新目录，这个工作区没有会话记录需要搬运',
       'backupAt': '原记录备份：{dir}',
       'restart': '重启 DSH 后，侧栏与历史索引会按新目录重建。',
+      'residentRestart': '有 {n} 个会话已加载但当时空闲（例如被定时任务唤醒过）。它们的写句柄还指着旧目录，重启 DSH 之前在这些会话里发消息会写不进日志。',
       'skipped': '另有 {n} 个会话因为目标目录已有同 id 记录没有迁移，原记录还在备份里。',
       'again': '再改一个',
       'refresh': '重新读取',
@@ -2499,7 +2506,7 @@ window.__ModuleLoader__.load({
       'code.target-not-directory': '目标路径不是目录。',
       'code.target-same': '目标目录就是这个工作区当前的目录。',
       'code.target-owned': '这个目录已经属于另一个工作区。',
-      'code.live-sessions': '这个工作区里还有会话正在运行，关掉它们再迁移。',
+      'code.live-sessions': '这个工作区里还有会话正在跑（或刚被唤醒还没结束），等它们结束再迁移。',
       'code.io': '迁移失败：{message}',
     }
     const workspaceEn = {
@@ -2512,6 +2519,7 @@ window.__ModuleLoader__.load({
       'unavailable': 'This deployment serves no project registry, so project directories cannot be changed here.',
       'sessionCount': '{n} conversations',
       'liveCount': '{n} running now',
+      'residentCount': '{n} loaded but idle',
       'idle': 'nothing running',
       'change': 'Change directory',
       'newPath': 'New directory',
@@ -2527,6 +2535,7 @@ window.__ModuleLoader__.load({
       'movedZero': 'Directory changed; this project had no conversation logs to move',
       'backupAt': 'Old logs kept at {dir}',
       'restart': 'Restart DSH so the sidebar and history index rebuild on the new path.',
+      'residentRestart': '{n} conversations were loaded but idle (for example, woken up by a scheduled task). Their write handles still point at the old directory, so sending a message there before restarting DSH cannot be written to the log.',
       'skipped': '{n} conversations stayed put because the new directory already holds a session with the same id; their old logs are in the backup.',
       'again': 'Change another',
       'refresh': 'Reload',
@@ -2538,7 +2547,7 @@ window.__ModuleLoader__.load({
       'code.target-not-directory': 'That path is not a directory.',
       'code.target-same': 'That is already this project\u2019s directory.',
       'code.target-owned': 'Another project already uses that directory.',
-      'code.live-sessions': 'Conversations in this project are still open. Close them, then move it.',
+      'code.live-sessions': 'Conversations in this project are still running (or were just woken up and have not settled). Try again once they finish.',
       'code.io': 'Move failed: {message}',
     }
 
@@ -2556,8 +2565,10 @@ window.__ModuleLoader__.load({
      * 记录，并在宿主里重建索引。界面因此把动作拆成「选中 → 填新目录 → 确认 →
      * 结果」，确认前不写任何东西；失败只报原因，工作区保持原样。
      *
-     * 有会话正在运行的工作区直接禁掉入口：那些会话的写句柄还指着旧路径，搬走
-     * 只会让它们在重启后无处可写。
+     * 有会话正在跑回合的工作区直接禁掉入口：此刻搬走会打断正在写的日志。只被
+     * 加载、当前空闲的会话（定时任务唤醒过一次就是这种）不禁用，否则这类工作区
+     * 永远迁不走；但它们的写句柄同样还指着旧路径，所以迁移成功后要明确要求先
+     * 重启 DSH 再继续用那些会话。
      */
     function registerWorkspace(ctx) {
       ctx.effect(() => ctx.locale.register(WORKSPACE_NS, { zh: workspaceZh, en: workspaceEn }), 'oh-my-dsh: workspace dictionaries')
@@ -2676,11 +2687,21 @@ window.__ModuleLoader__.load({
             result.backupDir ? h('div', { className: 'omd-wsResultLine' }, format(tr('backupAt'), { dir: result.backupDir })) : null,
             result.skipped?.length > 0 ? h('div', { className: 'omd-wsResultLine' }, format(tr('skipped'), { n: result.skipped.length })) : null,
             result.reindexed === false ? h('div', { className: 'omd-wsResultLine omd-wsWarn' }, tr('restart')) : null,
+            // 已加载的空闲会话不挡迁移，但它们的写句柄还指着旧目录；重启前不能
+            // 继续在这些会话里对话，所以要单独、明确地讲一次。
+            result.resident?.length > 0
+              ? h('div', { className: 'omd-wsResultLine omd-wsWarn' }, format(tr('residentRestart'), { n: result.resident.length }))
+              : null,
             h('div', { className: 'omd-wsResultActions' },
               h('button', { className: 'omd-btn', type: 'button', onClick: () => { setResult(null); load() } }, tr('refresh')))),
           h('ul', { className: 'omd-wsList' },
             rows.map(workspace => {
+              // 只有正在跑回合的会话挡迁移；已加载但空闲的照常能迁，只是迁完要重启。
               const live = typeof workspace.liveCount === 'number' ? workspace.liveCount : 0
+              const resident = typeof workspace.residentCount === 'number' ? workspace.residentCount : 0
+              const status = live > 0
+                ? format(tr('liveCount'), { n: live })
+                : resident > 0 ? `${tr('idle')} · ${format(tr('residentCount'), { n: resident })}` : tr('idle')
               const open = editing === workspace.id
               return h('li', { key: workspace.id, className: 'omd-wsRow', 'data-open': open ? 'true' : 'false' },
                 h('div', { className: 'omd-wsHead' },
@@ -2688,7 +2709,7 @@ window.__ModuleLoader__.load({
                     h('div', { className: 'omd-wsTitle' }, workspace.title),
                     h('code', { className: 'omd-wsPath', title: workspace.path }, workspace.path),
                     h('div', { className: 'omd-wsMeta' },
-                      `${format(tr('sessionCount'), { n: workspace.sessionCount })} · ${live > 0 ? format(tr('liveCount'), { n: live }) : tr('idle')}`)),
+                      `${format(tr('sessionCount'), { n: workspace.sessionCount })} · ${status}`)),
                   h('button', {
                     className: 'omd-btn',
                     type: 'button',
@@ -3540,6 +3561,7 @@ window.__ModuleLoader__.load({
       'dialog.successMoved': '已迁移 {n} 条 DSH 会话记录。',
       'dialog.successBackup': '备份目录：',
       'dialog.successRestart': '重启 DSH 后工作区树与历史索引会按新路径重建。',
+      'dialog.successResident': '有 {n} 个 DSH 会话已加载但当时空闲（例如被定时任务唤醒过）。它们的写句柄还指着旧目录，重启 DSH 之前在这些会话里发消息会写不进日志。',
       'dialog.successHarness': 'Codex 与 Claude Code 重新打开后会按新路径读取记录。',
       'dialog.skipped': '另有 {n} 条会话因为目标目录已有同 id 记录没有迁移，原记录在备份里。',
       'dialog.done': '完成',
@@ -3568,7 +3590,7 @@ window.__ModuleLoader__.load({
       'code.target-exists': '目标路径已经存在，请换一个文件夹名称或先移走它。',
       'code.target-owned': '新路径已经属于另一个工作区。',
       'code.target-cross-device': '项目目录与目标不在同一个文件系统，请先把目录放到目标所在磁盘再迁移。',
-      'code.live-sessions': '这个工作区树里还有 DSH 会话正在运行，先关掉它们再迁移。',
+      'code.live-sessions': '这个工作区树里还有 DSH 会话正在跑（或刚被唤醒还没结束），等它们结束再迁移。',
       'code.harness-running': '检测到第三方 Harness 正在使用这个工作区，请先关闭。',
       'code.harness-conflict': '目标路径在第三方 Harness 中已有记录：{message}',
       'code.io': '迁移失败：{message}',
@@ -3609,6 +3631,7 @@ window.__ModuleLoader__.load({
       'dialog.successMoved': 'Moved {n} DSH conversation records.',
       'dialog.successBackup': 'Backup directory:',
       'dialog.successRestart': 'Restart DSH so the workspace tree and history index rebuild on the new path.',
+      'dialog.successResident': '{n} DSH conversations were loaded but idle (for example, woken up by a scheduled task). Their write handles still point at the old directory, so sending a message there before restarting DSH cannot be written to the log.',
       'dialog.successHarness': 'Reopen Codex and Claude Code to read records from the new path.',
       'dialog.skipped': '{n} conversations stayed put because the destination already had their id; the old records are in the backup.',
       'dialog.done': 'Done',
@@ -4253,6 +4276,9 @@ window.__ModuleLoader__.load({
             data.skipped?.length > 0 ? h('p', { className: 'omd-wtMeta' }, format(tr('dialog.skipped'), { n: data.skipped.length })) : null,
             data.backupDir !== undefined ? h('p', { className: 'omd-wtMeta' }, `${tr('dialog.successBackup')} ${data.backupDir}`) : null,
             data.reindexed === false ? h('p', { className: 'omd-wtWarn' }, tr('dialog.successRestart')) : null,
+            data.resident?.length > 0
+              ? h('p', { className: 'omd-wtWarn' }, format(tr('dialog.successResident'), { n: data.resident.length }))
+              : null,
             h('p', { className: 'omd-wtMeta' }, tr('dialog.successHarness')),
             h('div', { className: 'omd-wtActions' },
               h('button', { className: 'omd-btn omd-btnPrimary', type: 'button', onClick: () => show(null) }, tr('dialog.done')))))

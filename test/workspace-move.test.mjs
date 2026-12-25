@@ -280,10 +280,13 @@ test('宿主端口：列工作区、拒绝活动会话、迁移后对齐内存�
   const table = { updates: [], async update(id, patch) { this.updates.push({ id, patch: patch(this.record) }) } }
   Object.defineProperty(table, 'record', { value: entity.record, writable: true })
   const live = []
+  // 已 attach 的会话里只有 `status === 'running'` 的才挡迁移；其余是「加载着但空闲」。
+  const running = new Map()
   const ctx = {
     get(key) {
       if (key === 'workspaceRegistry') return registry
       if (key === 'sessions') return { list: () => live }
+      if (key === 'agents') return { get: id => running.get(id) }
       if (key === 'sessionPersistence') return { config: { root } }
       if (key === 'storageDomain') return { get: name => (name === 'workspace' ? { table: () => table } : undefined) }
       return undefined
@@ -294,18 +297,35 @@ test('宿主端口：列工作区、拒绝活动会话、迁移后对齐内存�
 
   const listed = await port.list()
   assert.equal(listed.available, true)
-  assert.deepEqual(listed.workspaces, [{ id: 'ws-1', title: 'old', path: oldPath, sessionCount: 2, liveCount: 0 }])
+  assert.deepEqual(listed.workspaces, [
+    { id: 'ws-1', title: 'old', path: oldPath, sessionCount: 2, liveCount: 0, residentCount: 0 },
+  ])
   assert.equal(listed.live, 0)
 
-  // 有会话正在运行：拒绝，且不动任何文件。
+  // 已加载但空闲的会话（定时任务唤醒过一次就是这样）不挡迁移：它挡过一次就
+  // 永远迁不走，因为宿主不会自动卸载空闲 Agent。
   live.push({ id: 'session-aaa', header: { cwd: oldPath } })
-  await assert.rejects(port.move({ workspaceId: 'ws-1', targetPath: newPath }), error => error.code === 'live-sessions')
-  live.length = 0
+  const idleList = await port.list()
+  assert.equal(idleList.workspaces[0].liveCount, 0, '空闲会话不算在跑')
+  assert.equal(idleList.workspaces[0].residentCount, 1, '空闲会话单独计数')
+  assert.equal(idleList.workspaces[0].path, oldPath)
+
+  // 真在跑回合时拒绝，且不动任何文件。
+  running.set('session-aaa', { status: 'running' })
+  await assert.rejects(
+    port.move({ workspaceId: 'ws-1', targetPath: newPath }),
+    error => error.code === 'live-sessions' && error.details.sessionIds.includes('session-aaa'),
+  )
+  assert.equal(entity.record.path, oldPath, '拒绝时不改记录')
+  running.set('session-aaa', { status: 'idle' })
 
   const report = await port.move({ workspaceId: 'ws-1', targetPath: newPath })
   assert.deepEqual(report.moved, ['session-aaa', 'session-bbb'])
   assert.equal(report.toPath, newPath)
   assert.equal(report.reindexed, true)
+  // 那个空闲会话的写句柄仍钉着旧目录：迁移照做，但报告里要点名它，界面才能
+  // 要求重启 DSH 后再用这个会话。
+  assert.deepEqual(report.resident, ['session-aaa'], '已加载但空闲的会话要在结果里点名')
   // 备份放在会话根目录的上一级：备份与会话日志分开，恢复时不至于互相覆盖。
   assert.equal(report.backupDir.startsWith(join(base, 'backups')), true)
   assert.equal(table.updates.length, 1)
@@ -387,4 +407,73 @@ test('符号链接指向同一目录时按同一目录处理', async (t) => {
   const record = { id: 'ws-1', title: 'old', path: oldPath, sessionIds: [] }
   const plan = await planWorkspaceMove({ sessionsRoot: root, record, targetPath: link })
   assert.equal(plan.toPath, newPath)
+})
+
+/**
+ * 迁移的「活着」判定：`sessions.list()` 里的是**已 attach** 的会话，不等于
+ * 正在跑回合。这个区别在真实场景里很要命——定时任务把空闲会话唤醒一次后，
+ * 回合结束、状态回到 idle，可 Agent 不会自动卸载，于是它会永远留在
+ * `list()` 里；按「在列表里」判定，这个工作区就再也迁不走。
+ */
+test('运行判定：attached 但空闲不算在跑，agents 缺席时退回保守口径', async (t) => {
+  const { root, oldPath, newPath } = await fixture(t)
+  const record = { id: 'ws-1', title: 'old', path: oldPath, sessionIds: ['session-aaa'] }
+  const attached = [
+    { id: 'session-aaa', header: { cwd: oldPath } },
+    { id: 'session-bbb', header: { cwd: oldPath } },
+  ]
+  const agents = new Map([
+    ['session-aaa', { status: 'idle' }],
+    ['session-bbb', { status: 'running' }],
+  ])
+  const ctxWith = agentService => ({
+    get(key) {
+      if (key === 'workspaceRegistry') {
+        return { list: () => [record], get: id => (id === record.id ? record : undefined) }
+      }
+      if (key === 'sessions') return { list: () => attached }
+      if (key === 'agents') return agentService
+      if (key === 'sessionPersistence') return { config: { root } }
+      if (key === 'storageDomain') return { get: name => (name === 'workspace' ? { table: () => undefined } : undefined) }
+      return undefined
+    },
+  })
+
+  // 一个 idle、一个 running：只有 running 那个挡迁移，名单里也只有它。
+  const port = createWorkspaceMove(ctxWith({ get: id => agents.get(id) }), { enabled: { get: () => true } })
+  const listed = await port.list()
+  assert.equal(listed.live, 1, '只有 status=running 的算在跑')
+  assert.equal(listed.workspaces[0].liveCount, 1)
+  assert.equal(listed.workspaces[0].residentCount, 1, 'idle 的单独计入 residentCount')
+  await assert.rejects(
+    port.move({ workspaceId: 'ws-1', targetPath: newPath }),
+    error => error.code === 'live-sessions' && !error.details.sessionIds.includes('session-aaa'),
+  )
+
+  // agents 服务缺席时无法确认状态，退回旧口径：已 attach 就当作在跑。宁可误拒
+  // 一次迁移，也不能让一个正在写日志的会话被搬走。
+  const blind = createWorkspaceMove(ctxWith(undefined), { enabled: { get: () => true } })
+  assert.equal((await blind.list()).live, 2, '取不到运行状态时保守地全算在跑')
+})
+
+test('运行判定：认不出的 Agent 状态按在跑处理，不冒进', async (t) => {
+  const { root, oldPath, newPath } = await fixture(t)
+  const record = { id: 'ws-1', title: 'old', path: oldPath, sessionIds: ['session-aaa'] }
+  const ctx = {
+    get(key) {
+      if (key === 'workspaceRegistry') return { list: () => [record], get: id => (id === record.id ? record : undefined) }
+      if (key === 'sessions') return { list: () => [{ id: 'session-aaa', header: { cwd: oldPath } }] }
+      // 0.3.x 只有 idle / running 两种状态；读到别的东西说明口径变了。
+      if (key === 'agents') return { get: () => ({ status: 'paused' }) }
+      if (key === 'sessionPersistence') return { config: { root } }
+      if (key === 'storageDomain') return { get: () => undefined }
+      return undefined
+    },
+  }
+  const port = createWorkspaceMove(ctx, { enabled: { get: () => true } })
+  await assert.rejects(
+    port.move({ workspaceId: 'ws-1', targetPath: newPath }),
+    error => error.code === 'live-sessions',
+    '状态不可识别时不能当作空闲放行',
+  )
 })

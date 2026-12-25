@@ -141,10 +141,13 @@ async function fixture(t, { workspaceEnabled = false } = {}) {
   await writeFile(join(unrelatedDir, 'y.jsonl'), JSON.stringify({ cwd: unrelatedPath, message: 'keep' }) + '\n')
 
   const live = []
+  // 只有 status === 'running' 的 attach 会话挡迁移；不在表里的当作已加载但空闲。
+  const agentStatus = new Map()
   const ctx = {
     get(key) {
       if (key === 'workspaceRegistry') return registry
       if (key === 'sessions') return { list: () => live }
+      if (key === 'agents') return { get: id => agentStatus.get(id) }
       if (key === 'sessionPersistence') return { config: { root: sessionsRoot } }
       if (key === 'storageDomain') {
         return { get: name => (name === 'workspace' ? { table: () => table } : undefined) }
@@ -165,7 +168,7 @@ async function fixture(t, { workspaceEnabled = false } = {}) {
   const tree = createWorkspaceTreeMove(ctx, { enabled: { get: () => true } }, options)
   return {
     base, sessionsRoot, home, sourcePath, childPath, deepPath, targetPath, renamedPath, toPath, childToPath,
-    records, entities, registry, live, tree, workspaceMove, options, ctx,
+    records, entities, registry, live, agentStatus, tree, workspaceMove, options, ctx,
     codexRoot, codexConfig, codexGlobals, claudeRoot, claudeProjectDir, unrelatedPath, unrelatedDir,
     setRunning(next) { running = next },
     setChecked(value) { runningChecked = value },
@@ -389,8 +392,15 @@ test('工作区树预览：源与其已登记子工作区一起规划；运行�
   await assert.rejects(f.tree.move({ workspaceId: 'ws-src', targetWorkspaceId: 'ws-dst' }), error => error.code === 'harness-running')
   f.setRunning([])
 
+  // 已加载但空闲（例如被定时任务唤醒过一次）不挡迁移，否则这种子树永远迁不走。
   f.live.push({ id: 'live-1', header: { cwd: join(f.childPath, 'deeper') } })
-  assert.equal((await f.tree.preview({ workspaceId: 'ws-src', targetWorkspaceId: 'ws-dst' })).code, 'live-sessions')
+  assert.equal((await f.tree.preview({ workspaceId: 'ws-src', targetWorkspaceId: 'ws-dst' })).code, undefined)
+  // 真在跑回合才拒绝，且名单里就是这个会话。
+  f.agentStatus.set('live-1', { status: 'running' })
+  const blockedLive = await f.tree.preview({ workspaceId: 'ws-src', targetWorkspaceId: 'ws-dst' })
+  assert.equal(blockedLive.code, 'live-sessions')
+  assert.deepEqual(blockedLive.sessionIds, ['live-1'])
+  f.agentStatus.set('live-1', { status: 'idle' })
   f.live.length = 0
 
   const inside = await f.tree.preview({ workspaceId: 'ws-src', targetWorkspaceId: 'ws-child' })
@@ -405,8 +415,12 @@ test('工作区树预览：源与其已登记子工作区一起规划；运行�
 
 test('工作区树迁移成功：文件夹、DSH 记录/日志、Codex 与 Claude Code 都在同一批更新', async (t) => {
   const f = await fixture(t, { workspaceEnabled: false })
+  // 有一个会话被加载着但空闲（定时任务唤醒过一次后就是这样）：迁移照做，
+  // 但它的写句柄还钉着旧目录，报告里要点名，界面才能要求先重启 DSH。
+  f.live.push({ id: 'session-a', header: { cwd: f.sourcePath } })
   const report = await f.tree.move({ workspaceId: 'ws-src', targetWorkspaceId: 'ws-dst' })
   assert.equal(report.ok, true)
+  assert.deepEqual(report.resident, ['session-a'], '迁走的空闲会话要在报告里点名')
   assert.equal(report.fromPath, f.sourcePath)
   assert.equal(report.toPath, f.toPath)
   assert.equal(report.movedTotal, 3)

@@ -712,6 +712,7 @@ test('设置页：工作区目录板块能列出、禁用活动中的工作区�
   const workspaces = [
     { id: 'ws-old', title: '旧项目', path: '/tmp/old-project', sessionCount: 3, liveCount: 0 },
     { id: 'ws-live', title: '在跑的项目', path: '/tmp/live-project', sessionCount: 1, liveCount: 1 },
+    { id: 'ws-idle', title: '只被加载的项目', path: '/tmp/idle-project', sessionCount: 2, liveCount: 0, residentCount: 2 },
   ]
   const moves = []
   const form = fakePageForm({ enabled: { peakValley: true, candidates: true, sessionCreation: true, workspaceMove: true } })
@@ -737,6 +738,8 @@ test('设置页：工作区目录板块能列出、禁用活动中的工作区�
               bytes: 1024,
               backupDir: '/tmp/backups/stamp',
               reindexed: true,
+              // 只被加载、没跑回合的会话：迁移照做，但结果里要说清重启前不能用。
+              resident: ['session-a'],
             },
           }
         },
@@ -749,14 +752,19 @@ test('设置页：工作区目录板块能列出、禁用活动中的工作区�
   await settle()
 
   const rows = [...ui.container.querySelectorAll('.omd-wsRow')]
-  assert.equal(rows.length, 2, '两个工作区各占一行')
+  assert.equal(rows.length, 3, '三个工作区各占一行')
   assert.match(rows[0].textContent, /旧项目/, '显示工作区标题')
   assert.match(rows[0].textContent, /\/tmp\/old-project/, '显示目录')
   assert.match(rows[0].textContent, /3 个会话/, '显示会话数')
 
   const liveButton = rows[1].querySelector('button')
   assert.equal(liveButton.disabled, true, '有会话在跑的工作区不能改目录')
-  assert.match(rows[1].textContent, /有 1 个会话正在运行/)
+  assert.match(rows[1].textContent, /有 1 个会话正在跑/)
+  // 只被加载、没跑回合的会话（例如被定时任务唤醒过）不挡迁移，但要说明它们
+  // 还占着旧路径，迁完要重启。
+  const idleButton = rows[2].querySelector('button')
+  assert.equal(idleButton.disabled, false, '已加载但空闲的会话不再挡住迁移')
+  assert.match(rows[2].textContent, /2 个会话已加载但空闲/)
 
   // 点「修改目标目录」→ 行内出现新目录输入框与确认按钮。
   await ui.act(async () => { rows[0].querySelector('button').click() })
@@ -774,6 +782,7 @@ test('设置页：工作区目录板块能列出、禁用活动中的工作区�
   assert.deepEqual(moves, [{ workspaceId: 'ws-old', targetPath: '/tmp/new-project' }], '确认后按填的路径迁移')
   assert.match(ui.container.textContent, /已把 2 个会话迁到/, '结果区报告迁移数量')
   assert.match(ui.container.textContent, /\/tmp\/backups\/stamp/, '结果区给出备份位置')
+  assert.match(ui.container.textContent, /1 个会话已加载但当时空闲/, '已加载但空闲的会话要求先重启 DSH')
 
   await ui.unmount()
 })

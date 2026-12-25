@@ -189,6 +189,8 @@ const folderPreviewValue = {
 const folderReportValue = {
   ...folderPreviewValue, ok: true, movedTotal: 3, moved: ['s-a', 's-in', 's-x'], skipped: [], bytes: 1234,
   backupDir: '/backups/workspace-move/stamp', reindexed: true, running: [],
+  // 只被加载、没跑回合的会话：迁移照做，但成功页要说清重启前别继续用。
+  resident: ['s-a'],
 }
 
 async function setUp({ enabled = true, remote } = {}) {
@@ -408,6 +410,7 @@ test('侧栏工作区菜单：移动到目标文件夹，父目录与名字可�
     await h.clickText('迁移到这个目录')
     assert.deepEqual(h.calls.folderMove, [{ workspaceId: 'w-a', targetPath: '/repo/src/alpha-renamed' }])
     assert.match(h.query('.omd-wtDialog')?.textContent ?? '', /已迁移到新目录/)
+    assert.match(h.query('.omd-wtDialog')?.textContent ?? '', /1 个 DSH 会话已加载但当时空闲/)
   } finally {
     dom.restore()
   }
