@@ -25,7 +25,7 @@ OhMyDSH 提供峰谷模型路由、提示词候选、拖动引用、会话创建
 { "action": "install_bundle", "target": "/path/to/oh-my-dsh" }
 ```
 
-`target` 换成本机 checkout 的绝对路径。仓库是纯 ESM，不需要构建。
+`target` 换成本机 checkout 的绝对路径。仓库已带浏览器入口，安装时无需构建。
 
 或者从自建插件索引 [liasece/dsh-plugins](https://github.com/liasece/dsh-plugins) 里安装 `oh-my-dsh`；索引按 commit SHA 记录版本，发布与回滚流程见[运维文档](docs/operations.md#升级发布与回滚)。
 
@@ -221,9 +221,14 @@ DSH 自己的输入框已经支持按 ↑／↓ 召回本会话里你发过的�
 
 ## 开发
 
+先按[架构约束与改动落点](docs/development.md#架构约束与改动落点)选择模块，按[验证与门禁](docs/development.md#验证与门禁)检查整个插件。
+
 ```bash
-npm install                # 需要 react / react-dom / jsdom / zod / @deepseek-ai/cordis / @deepseek-ai/schemastery
-npm test                   # node --test test/*.test.mjs
+npm install
+npm run build   # 浏览器源码或共享契约有变化时更新 client.js
+npm test
+npm run check
+python3 -B test/test_migrate_profile.py
 ```
 
 | 文件 | 作用 |
@@ -236,12 +241,14 @@ npm test                   # node --test test/*.test.mjs
 | `lib/candidates/candidates.js` | 纯函数：重建请求消息、解析输出 |
 | `lib/session-creation/` | 注册 agent 工具，创建普通会话并投递首条任务 |
 | `lib/session-messaging/` | 注册 `message_session`：解析目标会话、校验本轮授权、投递与回复通道、中继跳数上限 |
-| `lib/workspace-move/` | 工作区目录迁移：项目键、zstd 头部帧改写、迁移与回滚、宿主端口与 `relocate_workspace` 工具 |
+| `lib/base/workspace/` | 工作区查找、互斥、索引、日志头部帧改写、迁移与回滚 |
+| `lib/workspace-move/` | 仅迁移记录的设置入口与 `relocate_workspace` 工具 |
 | `lib/workspace-tree-move/` | 工作区文件夹迁移：菜单/拖动入口的目标校验、Codex / Claude Code 路径适配、运行中 Harness 检测、文件事务与宿主编排 |
-| `lib/workspace-status/config.js` | 工作区状态的配置段：只有开关，逻辑全在 `client.js` |
+| `lib/workspace-status/config.js`、`lib/drag-reference/config.js` | 浏览器功能在 Host 上的配置开关 |
 | `lib/remote.js` / `lib/typert.js` | Typert Remote 的 spec 与 manifest |
 | `lib/service.js` | 服务 `ohMyDsh` 的方法（候选、工作区列表、目录迁移、文件夹迁移的预览与执行） |
-| `client.js` | 浏览器半边，提供输入框槽位与 OhMyDSH 设置页 |
+| `client/src/` | 浏览器装配、数据层、通用界面与各功能逻辑和视图 |
+| `client.js` | DSH 加载的生成文件，与源码一起提交 |
 | `cordis.patch.yml` | bundle 的安装行 |
 
 测试分三档：`period`/`state`/`candidates` 是纯函数，`peak-valley-host`/`session-creation`/`session-messaging`/`workspace-move`/`workspace-tree-move` 用替身或临时目录跑宿主逻辑，`peak-valley-client`/`peak-valley-interaction`/`merge`/`drag-reference`/`workspace-tree-client` 用 jsdom + React 18 真的渲染和点击。

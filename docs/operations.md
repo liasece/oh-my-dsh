@@ -7,7 +7,7 @@
 - 没有自建主机、域名证书、数据库、对象存储或第三方 API 密钥。插件跑在 DSH 进程内：Host 半边用 Node，浏览器半边在 Desktop / Web 的客户端槽位里；模型路由只写会话的 provider/model，密钥由 DSH 自己的 provider 配置持有。
 - 界面只存在于 DSH Desktop 或 Web，TUI 没有这些槽位。
 - DSH 版本区间写在 `package.json` 的 `engines.dsh`（当前 `^0.3.0-rc.1`，2026-12-23 核对；运行中的本机 DSH 为 0.3.0-rc.4）。DSH 0.3.0 要求宿主 Node 为 24.22.3 或更高（24.x 线），或 26.13.1 或更高；插件总是跑在宿主内嵌的 Node 上。
-- 不需要构建。`npm install` 只装开发与测试依赖。
+- 索引与本地 checkout 都带生成好的 `client.js`，安装时无需构建。修改浏览器源码或共享契约后，先在开发副本执行 `npm run build` 并一起提交产物。构建工具只作开发依赖。
 
 ## 安装与卸载
 

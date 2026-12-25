@@ -34,7 +34,7 @@ Install the bundle into the current profile from a DSH session:
 { "action": "install_bundle", "target": "/path/to/oh-my-dsh" }
 ```
 
-Replace `target` with the absolute path of your checkout. The package is plain ESM; there is no build step.
+Replace `target` with the absolute path of your checkout. The checkout includes the browser entry and needs no build at installation.
 
 A newly installed bundle is loaded on the next DSH start; the running app cannot hot-load a new bundle row. Config and feature switches never need a restart.
 
@@ -170,12 +170,17 @@ Input history is provided by DSH's own composer (`recallHistory`): ↑ recalls w
 
 ## Development
 
+See [architecture and module boundaries](docs/development.md#架构约束与改动落点) and [verification](docs/development.md#验证与门禁).
+
 ```bash
 npm install
+npm run build   # Regenerate client.js after editing browser sources or shared contracts
 npm test
+npm run check
+python3 -B test/test_migrate_profile.py
 ```
 
-`client.js` is the merged browser half; `index.js` plus `lib/` is the host half. `lib/workspace-move/` holds the directory move: project-key encoding, zstd header-frame rewriting, the migration with rollback, and the host port plus its `relocate_workspace` tool. `lib/workspace-tree-move/` holds workspace folder moves: target validation for the menu and drag entries, Codex / Claude Code path adapters, running-harness detection, file transactions and host orchestration. `lib/session-messaging/` registers `message_session`: target resolution, the per-turn authorization projection, delivery with a reply channel, and the relay caps. `lib/workspace-status/config.js` is the switch for the client-side workspace status dot. Tests cover pure routing helpers, the host logic with fakes and temporary directories, and the real client components under jsdom.
+Edit browser sources under `client/src/` and commit the generated `client.js` alongside them. The runtime connects feature views to scoped data access and shared controls. The host entry `index.js` connects modules in `lib/`. Directory and folder moves share `lib/base/workspace/` for workspace records, indexing, locking and rollback. The directory move also exposes `relocate_workspace`. `lib/workspace-tree-move/` holds workspace folder moves: target validation for the menu and drag entries, Codex / Claude Code path adapters, running-harness detection, file transactions and host orchestration. `lib/session-messaging/` registers `message_session`: target resolution, the per-turn authorization projection, delivery with a reply channel, and the relay caps. `lib/workspace-status/config.js` is the switch for the client-side workspace status dot. Tests cover pure routing helpers, the host logic with fakes and temporary directories, and the real client components under jsdom.
 
 ## License
 
