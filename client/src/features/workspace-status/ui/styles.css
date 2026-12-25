@@ -1,0 +1,18 @@
+/*
+ * 工作区行的聚合状态点。宿主没有给工作区行留槽位（见 registerWorkspaceStatus），
+ * 这里补一个与会话行同尺寸的按钮：宽高按 16px 的图标格做成 20px 热区，内部
+ * 复用宿主的 StateDot（拿不到它时才用下面的退化点）。
+ */
+.omd-wsStatus{display:inline-flex;align-items:center;flex:none}
+.omd-wsStatusButton{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;flex:none;width:20px;height:20px;padding:0;margin:0;border:0;border-radius:var(--dsw-radius-sm);background:transparent;cursor:pointer;color:var(--dsw-alias-label-tertiary)}
+.omd-wsStatusButton:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.omd-wsStatusButton:focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}
+.omd-wsDot{position:relative;display:inline-block;flex:none;width:10px;height:10px}
+.omd-wsDot::after{content:"";position:absolute;inset:20%;border-radius:50%;background:currentColor}
+.omd-wsDot[data-state="done"]{color:var(--dsw-alias-state-success-primary)}
+.omd-wsDot[data-state="warning"]{color:var(--dsw-alias-state-warn-primary)}
+.omd-wsDot[data-state="error"]{color:var(--dsw-alias-state-error-primary)}
+.omd-wsDot[data-state="idle"]{color:var(--dsw-alias-state-idle-primary)}
+.omd-wsSpinner{box-sizing:border-box;display:inline-block;flex:none;width:14px;height:14px;border:2px solid var(--dsw-alias-label-tertiary);border-top-color:transparent;border-radius:50%;animation:omd-wsSpin 1.5s linear infinite}
+@keyframes omd-wsSpin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion: reduce){.omd-wsSpinner{animation:none}}

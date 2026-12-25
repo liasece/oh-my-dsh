@@ -1,0 +1,103 @@
+/*
+ * 功能开关：胶囊轨道 + 圆钮 + 文案。
+ *
+ * 设置页板块的「功能开关」与输入框右侧的峰谷开关共用这一套形状，所以类名
+ * 用插件级前缀 omd-，不随某个功能走。轨道宽度与宿主自己的 switch 同构，
+ * 只是缩小到 26×15 以适配 36px 的输入框工具条。
+ */
+.omd-switch{box-sizing:border-box;border:none;outline:none;background:0 0;font:inherit;cursor:pointer;display:inline-flex;align-items:center;gap:7px;height:28px;padding:0 8px 0 6px;border-radius:var(--dsw-radius-md);color:var(--dsw-alias-label-secondary);white-space:nowrap;flex:none}
+.omd-switch:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
+.omd-switch:focus-visible{box-shadow:0 0 0 2px var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary))}
+.omd-switch:disabled{opacity:.55;cursor:default}
+.omd-switch[data-on="true"]{color:var(--dsw-alias-label-primary)}
+.omd-switchTrack{position:relative;display:inline-block;flex:none;width:26px;height:15px;border-radius:999px;background:var(--dsw-alias-state-idle-primary,#8b909a);transition:background .15s ease}
+.omd-switch[data-on="true"] .omd-switchTrack{background:var(--dsw-alias-state-success-primary)}
+.omd-switch[data-busy="true"] .omd-switchTrack{background:var(--dsw-alias-state-warn-primary)}
+.omd-switchThumb{position:absolute;top:2px;left:2px;width:11px;height:11px;border-radius:50%;background:var(--dsw-alias-bg-base,#fff);transition:transform .15s ease}
+.omd-switch[data-on="true"] .omd-switchThumb{transform:translateX(11px)}
+.omd-switchText{display:inline-flex;align-items:baseline;gap:5px;min-width:0}
+.omd-switchLabel{font-size:13px;line-height:20px}
+.omd-switchLabel[data-error="true"]{color:var(--dsw-alias-state-error-primary)}
+/*
+ * 浮层：外观全部由宿主的 MenuSurface 提供 —— 它的 material 子层已经画了
+ * --dsw-menu-surface-fill 与毛玻璃，外层还带 --dsw-radius-lg。
+ * 所以这里绝不能自己设 background / box-shadow / border-radius，否则会盖住它。
+ *
+ * 唯一必须由调用方提供的是 position:fixed：MenuSurface 自身是 relative
+ * （官方模型菜单的样式里同样自己声明了 fixed）。
+ */
+.omd-panel{box-sizing:border-box;position:fixed;width:min(420px,calc(100vw - 32px));max-height:calc(100dvh - 32px);padding:12px 14px;z-index:1100;color:var(--dsw-alias-label-primary);display:flex;flex-direction:column}
+.omd-panelFallback{background:var(--dsw-menu-surface-fill,var(--dsw-alias-bg-layer-2));box-shadow:var(--dsw-elevation-prominent,0 4px 16px rgba(0,0,0,.18));backdrop-filter:var(--dsw-menu-backdrop-filter,none);border-radius:var(--dsw-radius-lg)}
+.omd-panelBody{min-height:0;max-height:min(64vh,520px);overflow:auto;overscroll-behavior:contain;flex-direction:column;display:flex;gap:10px;margin-top:8px}
+.omd-panelHead{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:2px}
+.omd-panelTitle{color:var(--dsw-alias-label-primary);font-size:13px;font-weight:600;line-height:20px}
+.omd-iconButton{box-sizing:border-box;border:none;outline:none;background:0 0;cursor:pointer;flex:none;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:var(--dsw-radius-sm);color:var(--dsw-alias-label-caption);padding:0}
+.omd-iconButton:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.omd-iconButton:focus-visible{box-shadow:0 0 0 2px var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary))}
+.omd-floatingHint{box-sizing:border-box;position:fixed;left:50%;bottom:max(28px,env(safe-area-inset-bottom));z-index:1200;transform:translateX(-50%);display:flex;align-items:center;gap:8px;max-width:min(720px,calc(100vw - 32px));padding:8px 14px;border:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary);box-shadow:0 8px 24px rgba(0,0,0,.16);font-size:13px;line-height:20px;pointer-events:none;width:max-content;overflow-wrap:anywhere;border-radius:14px}
+.omd-floatingHint[data-tone="warn"]{color:var(--dsw-alias-state-warn-primary);border-color:var(--dsw-alias-state-warn-primary)}
+.omd-floatingHintText{overflow:hidden;text-overflow:ellipsis}
+.omd-backdrop{position:fixed;inset:0;z-index:1300;display:flex;align-items:center;justify-content:center;box-sizing:border-box;height:100dvh;background:rgba(0,0,0,.36);
+  --edge:clamp(12px,4vw,24px);padding:max(var(--edge),env(safe-area-inset-top)) max(var(--edge),env(safe-area-inset-right)) max(var(--edge),env(safe-area-inset-bottom)) max(var(--edge),env(safe-area-inset-left))}
+.omd-dialog{box-sizing:border-box;width:min(580px,100%);max-height:100%;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-lg,14px);background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary);box-shadow:0 18px 60px rgba(0,0,0,.24);padding:clamp(14px,4vw,22px)}
+/* 设置页：与官方设置页同一套排版（标题、说明、分隔行、右侧控件）。 */
+.omd-set{box-sizing:border-box;max-width:720px;display:flex;flex-direction:column;gap:12px;
+  color:var(--dsw-alias-label-primary)}
+.omd-setIntro{margin:0;font-size:13px;line-height:20px;color:var(--dsw-alias-label-tertiary)}
+/* 合并后的 OhMyDSH 设置页：一个标题 + 每个功能一个可折叠板块。 */
+.omd-page{container-type:inline-size;overflow-wrap:anywhere;box-sizing:border-box;width:100%;min-width:0;max-width:720px;display:flex;flex-direction:column;gap:14px;
+  color:var(--dsw-alias-label-primary)}
+.omd-pageTitle{margin:0;font-size:18px;font-weight:600;line-height:26px}
+.omd-pageIntro{margin:0;font-size:13px;line-height:20px;color:var(--dsw-alias-label-tertiary)}
+.omd-block{box-sizing:border-box;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-lg);
+  background:var(--dsw-alias-bg-layer-1);overflow:hidden}
+.omd-blockHead{display:flex;align-items:center;gap:16px;padding:12px 16px}
+.omd-blockText{display:flex;flex-direction:column;flex:1;gap:3px;min-width:0}
+.omd-blockTitle{font-size:14px;font-weight:600;line-height:22px}
+.omd-blockHint{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
+.omd-blockError{font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary)}
+/* 关掉的功能只留板块头（开关还在），正文用 grid 行高折叠，展开/收起都有过渡。 */
+.omd-blockBody{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:1fr;transition:grid-template-rows .2s ease}
+.omd-block[data-open="false"] .omd-blockBody{grid-template-rows:0fr}
+.omd-blockClip{min-height:0;overflow:hidden}
+.omd-blockContent{padding:0 16px 14px}
+.omd-blockContent .omd-responsiveRow:last-child{border-bottom:0}
+@media (prefers-reduced-motion:reduce){.omd-blockBody{transition:none}}
+.omd-setRow{display:flex;align-items:center;gap:16px;padding:14px 0;
+  border-bottom:.5px solid var(--dsw-alias-border-l2)}
+.omd-setText{display:flex;flex-direction:column;flex:1;gap:3px;min-width:0}
+.omd-setTitle{font-size:14px;line-height:22px}
+.omd-setHint{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
+.omd-selectWrap{position:relative;display:block;flex:none}
+.omd-select{box-sizing:border-box;min-width:88px;height:32px;padding:0 26px 0 10px;font:inherit;font-size:13px;
+  line-height:20px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);
+  border:.5px solid var(--dsw-alias-border-l4);border-radius:var(--dsw-radius-md);appearance:none;cursor:pointer}
+.omd-selectWrap:after{content:"";position:absolute;right:10px;top:50%;width:6px;height:6px;margin-top:-4px;
+  border-right:1.2px solid var(--dsw-alias-label-caption);border-bottom:1.2px solid var(--dsw-alias-label-caption);
+  transform:rotate(45deg);pointer-events:none}
+.omd-number[type=number]{flex:none;width:96px;height:32px}
+.omd-number{box-sizing:border-box;padding:0 10px;font:inherit;font-size:13px;
+  line-height:20px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);
+  border:.5px solid var(--dsw-alias-border-l4);border-radius:var(--dsw-radius-md)}
+.omd-select:focus,.omd-number:focus{border-color:var(--dsw-alias-state-business-primary);outline:none}
+.omd-select:disabled,.omd-number:disabled{opacity:.55;cursor:default}
+.omd-setMsg{margin:0;font-size:12px;line-height:18px}
+.omd-setSaved{color:var(--dsw-alias-state-success-primary)}
+.omd-setError{color:var(--dsw-alias-state-error-primary)}
+.omd-setNote{color:var(--dsw-alias-label-tertiary)}
+/* 功能开关（.omd-switch）是插件级共用控件，样式在模块顶层的 CSS 里，板块开关与峰谷开关同一份。 */
+.omd-srOnly{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.omd-btn{box-sizing:border-box;min-height:30px;max-width:100%;padding:0 12px;font:inherit;font-size:12px;line-height:18px;
+  border-radius:var(--dsw-radius-sm,6px);border:.5px solid var(--dsw-alias-border-l4);
+  background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);cursor:pointer;overflow-wrap:anywhere}
+.omd-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
+.omd-btn:disabled{opacity:.5;cursor:default}
+.omd-btn:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}
+.omd-btnPrimary{border-color:transparent;background:var(--dsw-alias-state-business-primary);color:#fff}
+.omd-btnPrimary:hover:not(:disabled){background:var(--dsw-alias-state-business-primary);filter:brightness(1.06)}
+@container (max-width:440px){
+  .omd-responsiveRow{flex-direction:column;align-items:stretch;gap:8px}
+  .omd-responsiveRow>:first-child{flex:auto}
+  .omd-responsiveRow>:last-child{align-self:flex-start}
+  .omd-blockHead{gap:8px}
+}

@@ -28,7 +28,7 @@
     "./period": "./lib/peak-valley/period.js",
     "./state": "./lib/peak-valley/state.js",
     "./candidates": "./lib/candidates/candidates.js",
-    "./workspace-move": "./lib/workspace-move/core.js",
+    "./workspace-move": "./lib/base/workspace/core.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
@@ -63,8 +63,9 @@
     }
   },
   "scripts": {
+    "build": "node tools/client.mjs",
     "test": "node --test test/*.test.mjs",
-    "check": "for f in index.js client.js lib/shipped.js lib/agent-tools.js lib/remote.js lib/typert.js lib/service.js lib/peak-valley/index.js lib/peak-valley/period.js lib/peak-valley/state.js lib/candidates/index.js lib/candidates/candidates.js lib/drag-reference/config.js lib/workspace-status/config.js lib/workspace-move/config.js lib/workspace-move/core.js lib/workspace-move/index.js lib/workspace-move/jsonl.js lib/workspace-move/paths.js lib/workspace-move/sessions.js lib/workspace-move/tool.js lib/workspace-tree-move/config.js lib/workspace-tree-move/index.js lib/workspace-tree-move/codex.js lib/workspace-tree-move/claude.js lib/workspace-tree-move/harness-util.js lib/workspace-tree-move/paths.js lib/workspace-tree-move/running.js lib/workspace-tree-move/transaction.js lib/session-creation/index.js lib/session-creation/tool.js lib/session-messaging/index.js lib/session-messaging/tool.js; do node --check \"$f\" || exit 1; done"
+    "check": "node tools/client.mjs --check && node tools/architecture.mjs"
   },
   "peerDependencies": {
     "@deepseek-ai/schemastery": "~3.20.0"
@@ -76,7 +77,10 @@
     "jsdom": "^25.0.1",
     "react": "18.3.1",
     "react-dom": "18.3.1",
-    "zod": "^3.23.8"
+    "zod": "^3.23.8",
+    "acorn": "8.15.0",
+    "esbuild": "0.25.12",
+    "eslint-scope": "8.4.0"
   },
   "repository": {
     "type": "git",

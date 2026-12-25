@@ -1,0 +1,29 @@
+/* 工作区目录：每个工作区一行，展开后在行内填新目录，确认前不写任何东西。 */
+.omd-ws{display:flex;flex-direction:column;gap:12px}
+.omd-wsList{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:8px}
+.omd-wsRow{border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-1);overflow:hidden}
+.omd-wsRow[data-open="true"]{border-color:var(--dsw-alias-border-l4)}
+.omd-wsHead{display:flex;align-items:center;gap:12px;padding:10px 12px}
+.omd-wsText{display:flex;flex-direction:column;flex:1;gap:2px;min-width:0}
+.omd-wsTitle{font-size:13px;font-weight:600;line-height:20px}
+.omd-wsPath{display:block;font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:12px;
+  line-height:18px;color:var(--dsw-alias-label-secondary);white-space:normal;overflow-wrap:anywhere}
+.omd-wsMeta{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
+.omd-wsForm{display:flex;flex-direction:column;gap:8px;padding:10px 12px 12px;border-top:.5px solid var(--dsw-alias-border-l2)}
+.omd-wsLabel{font-size:12px;font-weight:500;line-height:18px;color:var(--dsw-alias-label-secondary)}
+.omd-wsField{display:flex;align-items:center;gap:8px}
+.omd-wsInput{flex:1;width:auto;min-width:0;height:30px}
+.omd-wsFormActions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
+.omd-wsResult{display:flex;flex-direction:column;gap:4px;padding:10px 12px;border-radius:var(--dsw-radius-md);
+  border:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1)}
+.omd-wsResultTitle{font-size:13px;font-weight:500;line-height:20px}
+.omd-wsResultTitle code{font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,monospace);
+  font-size:12px;color:var(--dsw-alias-label-secondary);word-break:break-all}
+.omd-wsResultLine{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary);word-break:break-all}
+.omd-wsWarn{color:var(--dsw-alias-state-warning-primary,var(--dsw-alias-label-secondary))}
+.omd-wsResultActions{display:flex;justify-content:flex-end;margin-top:2px}
+@container (max-width:440px){
+  .omd-wsField{flex-direction:column;align-items:stretch}
+  .omd-wsInput{flex:none;width:100%}
+  .omd-wsField>.omd-btn{align-self:flex-end}
+}

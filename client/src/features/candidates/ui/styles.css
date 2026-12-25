@@ -1,0 +1,23 @@
+.dpc-dock{box-sizing:border-box;width:calc(100% - var(--dsh-composer-side-clearance) * 2 - var(--dsh-composer-dock-inset) * 4);margin:0 auto}
+.dpc-bar{isolation:isolate;box-sizing:border-box;width:100%;max-width:calc(var(--dsh-composer-card-max-width) - var(--dsh-composer-dock-inset) * 4);
+  height:36px;border-radius:var(--dsw-radius-md);box-shadow:var(--dsw-elevation-panel);
+  align-items:center;gap:8px;margin:0 auto;padding:4px 5px 4px 10px;display:flex;position:relative}
+.dpc-bar:before{z-index:-1;border-radius:inherit;background:var(--dsw-specific-menu);
+  backdrop-filter:var(--dsw-menu-backdrop-filter);content:"";pointer-events:none;position:absolute;inset:0}
+.dpc-key{flex:none;display:inline-flex;align-items:center;height:20px;padding:0 6px;border-radius:6px;
+  border:.5px solid var(--dsw-alias-border-l3);color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:18px}
+.dpc-scroll{min-width:0;flex:1;display:flex;align-items:center;gap:2px;overflow-x:auto;overflow-y:hidden;
+  white-space:nowrap;scrollbar-width:none;overscroll-behavior-x:contain}
+.dpc-scroll::-webkit-scrollbar{display:none}
+.dpc-chip{flex:none;white-space:nowrap;
+  border:0;border-radius:6px;background:0 0;padding:3px 8px;
+  color:var(--dsw-alias-label-secondary);font:inherit;font-size:13px;line-height:20px;cursor:pointer}
+.dpc-chip:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.dpc-chip:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}
+.dpc-chip[data-first]{color:var(--dsw-alias-label-primary);font-weight:500}
+.dpc-close{flex:none;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;
+  padding:0;border:0;border-radius:999px;background:0 0;color:var(--dsw-alias-label-tertiary);cursor:pointer}
+.dpc-close:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}
+.dpc-close:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}
+.dpc-note{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:20px}

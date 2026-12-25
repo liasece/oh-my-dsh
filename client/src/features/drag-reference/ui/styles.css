@@ -1,0 +1,17 @@
+/*
+ * 拖动引用：拖动期间贴在输入框上沿的一行提示。
+ *
+ * 只在落点范围内出现，所以不需要背景板；用与宿主输入框下方同一套宽度公式对齐
+ * 卡片边缘，松手前的一瞬间它不会跳位置。
+ */
+.omd-drop{box-sizing:border-box;display:flex;align-items:center;gap:6px;margin:0 auto;
+  width:calc(100% - var(--dsh-composer-side-clearance,0px) * 2 - var(--dsh-composer-dock-inset,0px) * 4);
+  max-width:calc(var(--dsh-composer-card-max-width,720px) - var(--dsh-composer-dock-inset,0px) * 4);
+  min-width:0;padding:2px 4px;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px;
+  animation:omd-dropIn .12s ease-out}
+.omd-drop[data-level="ok"]{color:var(--dsw-alias-label-secondary)}
+.omd-drop[data-level="error"]{color:var(--dsw-alias-state-error-primary)}
+.omd-dropIcon{flex:none;opacity:.9}
+.omd-dropText{min-width:0;overflow-wrap:anywhere}
+@keyframes omd-dropIn{from{opacity:0;transform:translateY(2px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.omd-drop{animation:none}}

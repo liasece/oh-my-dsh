@@ -228,3 +228,24 @@ test('已取消的调用不启动生成，取消一个等待者不影响同回�
   assert.deepEqual((await remaining).suggestions, ['继续'])
   assert.equal(ctx.calls.length, 1)
 })
+
+test('同一回合只在下次请求采纳新设置，失败的请求允许重试', async () => {
+  let max = 1
+  const config = section({ maxSuggestions: { get: () => max } })
+  let fail = true
+  const ctx = fakeContext(textChunks('["a","b"]'), {
+    onCall() {
+      if (!fail) return
+      fail = false
+      throw new Error('temporary')
+    },
+  })
+  const cache = createCandidateCache(ctx, config)
+  const session = fakeSession()
+  assert.equal((await cache.get(session)).reason, 'error')
+  assert.deepEqual((await cache.get(session)).suggestions, ['a'])
+  max = 2
+  assert.equal(ctx.calls.length, 2)
+  assert.deepEqual((await cache.get(session)).suggestions, ['a', 'b'])
+  assert.equal(ctx.calls.length, 3)
+})

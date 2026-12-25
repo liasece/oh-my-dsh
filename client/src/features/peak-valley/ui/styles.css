@@ -1,0 +1,40 @@
+/* 整组：开关 + 齿轮，作为输入框右侧的一个紧凑控件。 */
+.pvm-root{display:inline-flex;align-items:center;gap:2px;position:relative;flex:none}
+.pvm-period{color:var(--dsw-alias-label-caption);font-size:12px}
+/* 设置齿轮：与开关同高的图标按钮。 */
+.pvm-gear{box-sizing:border-box;border:none;outline:none;background:0 0;cursor:pointer;flex:none;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:var(--dsw-radius-sm);color:var(--dsw-alias-label-caption)}
+.pvm-gear:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.pvm-gear:focus-visible{box-shadow:0 0 0 2px var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary))}
+.pvm-errorDot{position:absolute;top:1px;right:1px;width:5px;height:5px;border-radius:50%;background:var(--dsw-alias-state-error-primary)}
+.pvm-section{container-type:inline-size;flex:none;overflow-wrap:anywhere;max-width:720px;color:var(--dsw-alias-label-primary);flex-direction:column;gap:12px;display:flex}
+.pvm-heading{margin:0;font-size:18px;font-weight:600;line-height:26px}
+.pvm-intro{color:var(--dsw-alias-label-tertiary);margin:0;font-size:13px;line-height:20px}
+.pvm-row{border-bottom:.5px solid var(--dsw-alias-border-l2);align-items:center;gap:16px;padding:14px 0;display:flex}
+.pvm-rowText{flex-direction:column;flex:1;gap:3px;min-width:0;display:flex}
+.pvm-rowTitle{color:var(--dsw-alias-label-primary);font-size:14px;line-height:22px}
+.pvm-rowHint{color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}
+.pvm-value{color:var(--dsw-alias-label-secondary);font-family:var(--ds-font-family-code);font-size:12px;line-height:18px;overflow-wrap:anywhere}
+.pvm-error{color:var(--dsw-alias-state-error-primary);margin:0;font-size:12px;line-height:18px}
+.pvm-ok{color:var(--dsw-alias-state-success-primary);margin:0;font-size:12px;line-height:18px}
+.pvm-badge{box-sizing:border-box;max-width:100%;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-xs);color:var(--dsw-alias-label-secondary);flex:none;padding:1px 6px;font-size:11px;line-height:16px}
+.pvm-field{border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-2);flex-direction:column;gap:8px;padding:10px 12px;display:flex}
+.pvm-fieldHead{color:var(--dsw-alias-label-primary);font-size:13px;font-weight:500;line-height:20px;display:flex;align-items:center;gap:8px}
+.pvm-inputs{grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);gap:8px;display:grid}
+/* 下拉：与输入框同一套度量，只把箭头换成宿主的中性样式。 */
+.pvm-selectWrap{display:block;min-width:0;position:relative}
+.pvm-select{box-sizing:border-box;border:.5px solid var(--dsw-alias-border-l4);border-radius:var(--dsw-radius-md);width:100%;height:32px;font:inherit;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);padding:0 26px 0 8px;font-size:13px;line-height:20px;appearance:none;cursor:pointer;text-overflow:ellipsis}
+.pvm-select:focus{border-color:var(--dsw-alias-state-business-primary);outline:none}
+.pvm-select:disabled{opacity:.6;cursor:default}
+.pvm-selectWrap::after{content:"";pointer-events:none;position:absolute;right:9px;top:50%;width:6px;height:6px;margin-top:-4px;border-right:1.2px solid var(--dsw-alias-label-caption);border-bottom:1.2px solid var(--dsw-alias-label-caption);transform:rotate(45deg)}
+.pvm-srOnly{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.pvm-actions{display:flex;align-items:center;gap:10px}
+.pvm-button{box-sizing:border-box;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);height:32px;color:var(--dsw-alias-label-primary);font:inherit;cursor:pointer;background:0 0;align-items:center;padding:0 14px;font-size:13px;line-height:20px;display:inline-flex}
+.pvm-button:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
+.pvm-button:disabled{opacity:.4;cursor:default}
+.pvm-linkButton{border:none;background:0 0;font:inherit;color:var(--dsw-alias-state-error-primary);cursor:pointer;margin-left:auto;padding:0 2px;font-size:12px;line-height:18px}
+.pvm-linkButton:hover:not(:disabled){text-decoration:underline}
+.pvm-linkButton:disabled{opacity:.4;cursor:default}
+@container (max-width:440px){
+  .pvm-route{grid-template-columns:minmax(0,1fr)}
+}
+@container (max-width:250px){.pvm-inputs{grid-template-columns:minmax(0,1fr)}}

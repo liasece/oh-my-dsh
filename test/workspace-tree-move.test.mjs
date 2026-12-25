@@ -14,7 +14,8 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
 import { createWorkspaceMove } from '../lib/workspace-move/index.js'
-import { projectDir } from '../lib/workspace-move/paths.js'
+import { createWorkspaceRecords } from '../lib/base/workspace/records.js'
+import { projectDir } from '../lib/base/workspace/paths.js'
 import {
   claudeProjectDirName, isSameOrInside, owningParentFolder, remapPath, samePath,
 } from '../lib/workspace-tree-move/paths.js'
@@ -155,20 +156,19 @@ async function fixture(t, { workspaceEnabled = false } = {}) {
       return undefined
     },
   }
-  const workspaceMove = createWorkspaceMove(ctx, { enabled: { get: () => workspaceEnabled } })
+  const port = createWorkspaceRecords(ctx, { home })
+  const workspaceMove = createWorkspaceMove(port, { enabled: { get: () => workspaceEnabled } })
   let running = []
   let runningChecked = true
   const options = {
     home,
-    workspaceMove,
     detectRunning: async () => (runningChecked ? { checked: true, harnesses: [...running] } : { checked: false, reason: 'process-list-unavailable', harnesses: [] }),
     stamp: () => 'stamp-tree',
-    backupRoot: join(sessionsRoot, '..', 'backups', 'workspace-move'),
   }
-  const tree = createWorkspaceTreeMove(ctx, { enabled: { get: () => true } }, options)
+  const tree = createWorkspaceTreeMove(port, { enabled: { get: () => true } }, options)
   return {
     base, sessionsRoot, home, sourcePath, childPath, deepPath, targetPath, renamedPath, toPath, childToPath,
-    records, entities, registry, live, agentStatus, tree, workspaceMove, options, ctx,
+    records, entities, registry, live, agentStatus, tree, workspaceMove, options, ctx, port, table,
     codexRoot, codexConfig, codexGlobals, claudeRoot, claudeProjectDir, unrelatedPath, unrelatedDir,
     setRunning(next) { running = next },
     setChecked(value) { runningChecked = value },
@@ -445,14 +445,14 @@ test('工作区树迁移成功：文件夹、DSH 记录/日志、Codex 与 Claud
   assert.equal(f.registry.sessionPaths.get('session-a'), f.toPath)
   assert.equal(f.registry.sessionPaths.get('session-b'), f.childToPath)
   assert.equal(await exists(projectDir(f.sessionsRoot, f.sourcePath)), false)
-  const migrated = await import('../lib/workspace-move/core.js').then(m => m.collectProjectSessions(f.sessionsRoot, f.toPath))
+  const migrated = await import('../lib/base/workspace/core.js').then(m => m.collectProjectSessions(f.sessionsRoot, f.toPath))
   assert.deepEqual(migrated.sessions.map(session => session.id), ['session-a'])
   assert.equal(migrated.sessions[0].header.cwd, f.toPath)
-  const migratedChild = await import('../lib/workspace-move/core.js').then(m => m.collectProjectSessions(f.sessionsRoot, f.childToPath))
+  const migratedChild = await import('../lib/base/workspace/core.js').then(m => m.collectProjectSessions(f.sessionsRoot, f.childToPath))
   assert.deepEqual(migratedChild.sessions.map(session => session.id), ['session-b'])
   assert.equal(migratedChild.sessions[0].header.cwd, f.childToPath)
   // 没有独立工作区登记、但在源子树更深目录的会话也要跟着走，不能留在旧项目键。
-  const migratedDeep = await import('../lib/workspace-move/core.js')
+  const migratedDeep = await import('../lib/base/workspace/core.js')
     .then(m => m.collectProjectSessions(f.sessionsRoot, join(f.childToPath, 'tools', 'deep')))
   assert.deepEqual(migratedDeep.sessions.map(session => session.id), ['session-deep'])
   assert.equal(migratedDeep.sessions[0].header.cwd, join(f.childToPath, 'tools', 'deep'))
@@ -536,7 +536,7 @@ test('移动到目标文件夹：可改父目录与名字，目标由完整路�
   assert.equal(f.entities.get('ws-src').record.path, expectedTo)
   assert.equal(f.entities.get('ws-child').record.path, expectedChild)
   assert.equal(await exists(projectDir(f.sessionsRoot, f.deepPath)), false)
-  const deep = await import('../lib/workspace-move/core.js')
+  const deep = await import('../lib/base/workspace/core.js')
     .then(m => m.collectProjectSessions(f.sessionsRoot, expectedDeep))
   assert.deepEqual(deep.sessions.map(session => session.id), ['session-deep'])
   assert.equal(deep.sessions[0].header.cwd, expectedDeep)
@@ -559,17 +559,12 @@ test('工作区树迁移中段失败：文件夹搬回、已迁的 DSH 记录反
   const originalLog = join(originalTarget, 'unrelated', 'session.v4.jsonl.zstd')
   const originalData = await readFile(originalLog)
   await writeFile(join(projectDir(f.sessionsRoot, f.childPath), 'notes'), 'keep')
-  let calls = 0
-  const wrapped = {
-    ...f.workspaceMove,
-    async moveUnchecked(request, options) {
-      calls += 1
-      if (calls === 2) throw new Error('boom after child')
-      return await f.workspaceMove.moveUnchecked(request, options)
-    },
+  const update = f.table.update
+  f.table.update = async (id, patch) => {
+    if (id === 'ws-src') throw new Error('boom after child')
+    await update(id, patch)
   }
-  const tree = createWorkspaceTreeMove(f.ctx, { enabled: { get: () => true } }, { ...f.options, workspaceMove: wrapped })
-  await assert.rejects(tree.move({ workspaceId: 'ws-src', targetWorkspaceId: 'ws-dst' }), error => error.message === 'boom after child')
+  await assert.rejects(f.tree.move({ workspaceId: 'ws-src', targetWorkspaceId: 'ws-dst' }), error => error.message === 'boom after child')
 
   assert.equal(await exists(f.sourcePath), true)
   assert.equal(await exists(f.toPath), false)
@@ -590,7 +585,7 @@ test('工作区树迁移中段失败：文件夹搬回、已迁的 DSH 记录反
 
 test('工作区树端口：harness 清单与拒绝原因走稳定 code；关闭后预览不工作', async (t) => {
   const f = await fixture(t)
-  const off = createWorkspaceTreeMove(f.ctx, { enabled: { get: () => false } }, f.options)
+  const off = createWorkspaceTreeMove(f.port, { enabled: { get: () => false } }, f.options)
   assert.equal((await off.preview({ workspaceId: 'ws-src', targetWorkspaceId: 'ws-dst' })).code, 'disabled')
   await assert.rejects(off.move({ workspaceId: 'ws-src', targetWorkspaceId: 'ws-dst' }), error => error.code === 'disabled')
   assert.equal((await f.tree.preview({ workspaceId: 'missing', targetWorkspaceId: 'ws-dst' })).code, 'unknown-workspace')
@@ -648,7 +643,10 @@ test('目标 TOML 表头的引号、空格和注释不同也拒绝合并', async
 
 test('目录和文件夹操作共用迁移互斥，失败释放后能再次执行', async t => {
   const f = await fixture(t, { workspaceEnabled: true })
-  const tree = createWorkspaceTreeMove(f.ctx, {}, {
+  // Cordis 对可追踪的服务每次读取都可能返回新代理。互斥范围属于持久化根。
+  const original = f.ctx.get
+  f.ctx.get = key => key === 'workspaceRegistry' ? new Proxy(f.registry, {}) : original(key)
+  const tree = createWorkspaceTreeMove(f.port, {}, {
     ...f.options,
     detectRunning: async () => {
       await assert.rejects(f.workspaceMove.move({ workspaceId: 'ws-src', targetPath: f.targetPath }), /另一个工作区正在迁移/)
@@ -704,7 +702,7 @@ test('外部程序改写了已迁移配置时，回滚保留外部版本和原�
 test('只读检查期间关闭文件夹迁移开关，执行取消且不移动项目或改写第三方配置', async t => {
   const f = await fixture(t)
   const section = { enabled: true }
-  const tree = createWorkspaceTreeMove(f.ctx, section, {
+  const tree = createWorkspaceTreeMove(f.port, section, {
     ...f.options,
     async detectRunning() {
       section.enabled = false
@@ -713,6 +711,21 @@ test('只读检查期间关闭文件夹迁移开关，执行取消且不移动�
   })
   await assert.rejects(tree.move({ workspaceId: 'ws-src', targetWorkspaceId: 'ws-dst' }),
     error => error.code === 'disabled')
+  assert.equal(await exists(f.sourcePath), true)
+  assert.equal(await exists(f.toPath), false)
+  assert.equal(await readFile(join(f.codexRoot, 'config.toml'), 'utf8'), f.codexConfig)
+})
+
+test('文件夹迁移在异步检测期间卸载，晚到的请求无法移动原件', async t => {
+  const f = await fixture(t)
+  const tree = createWorkspaceTreeMove(f.port, {}, {
+    ...f.options,
+    async detectRunning() {
+      f.port.dispose()
+      return { checked: true, harnesses: [] }
+    },
+  })
+  await assert.rejects(tree.move({ workspaceId: 'ws-src', targetWorkspaceId: 'ws-dst' }), error => error.code === 'disabled')
   assert.equal(await exists(f.sourcePath), true)
   assert.equal(await exists(f.toPath), false)
   assert.equal(await readFile(join(f.codexRoot, 'config.toml'), 'utf8'), f.codexConfig)

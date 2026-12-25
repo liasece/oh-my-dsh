@@ -793,6 +793,11 @@ for (const reindexed of [true, false]) test(`设置页：确认迁移后显示�
   assert.match(ui.container.textContent, /\/tmp\/backups\/stamp/, '结果区给出备份位置')
   assert.match(ui.container.textContent, /1 个会话已加载但当时空闲/, '已加载但空闲的会话要求先重启 DSH')
 
+  await ui.act(async () => { ui.container.querySelector('.omd-wsResultActions button').click() })
+  await settle()
+  assert.equal(ui.container.querySelector('.omd-wsResult'), null)
+  assert.equal(rows[0].querySelector('.omd-wsPath').textContent, '/tmp/new-project')
+  assert.equal(moves.length, 1, '刷新不得重复执行迁移')
   await ui.unmount()
 })
 
@@ -827,6 +832,61 @@ test('清空继承来的会话覆盖后，旧会话不再自动开启，新会�
     assert.deepEqual(toggle.path, ['peakValley', 'lastToggle'])
     assert.equal(toggle.value.on, true)
     assert.ok(toggle.value.at >= before)
+  } finally {
+    await ui.unmount()
+  }
+})
+
+test('设置页连续改时区，前一次保存失败不回退后一次选择', async () => {
+  const form = fakeForm()
+  const original = form.mutate
+  const [first, second] = [Promise.withResolvers(), Promise.withResolvers()]
+  const writes = [first, second]
+  form.mutate = async ops => {
+    await writes.shift().promise
+    return original(ops)
+  }
+  const registered = await collect(loadClient(), { configForms: { get: () => form } })
+  const { component, options } = registered.get('oh-my-dsh')
+  const ui = await mount(component, options.inject())
+  const { Simulate } = require('react-dom/test-utils')
+  const zone = () => [...ui.container.querySelectorAll('select.pvm-select')].at(-1)
+  try {
+    for (const value of ['UTC', 'Asia/Tokyo']) {
+      await React.act(async () => { Simulate.change(zone(), { target: { value } }) })
+    }
+    assert.equal(writes.length, 1)
+    await React.act(async () => { first.reject(new Error('expired')) })
+    assert.equal(zone().value, 'Asia/Tokyo')
+    assert.doesNotMatch(ui.container.textContent, /expired/)
+    await React.act(async () => { second.resolve() })
+    assert.equal(zone().value, 'Asia/Tokyo')
+  } finally {
+    await ui.unmount()
+  }
+})
+
+test('模型目录读取失败可重试，恢复后仍保留当前选择', async () => {
+  const form = fakeForm()
+  let reads = 0
+  const registered = await collect(loadClient(), {
+    configForms: { get: () => form },
+    remote: { models: { catalog: async () => ++reads === 1
+      ? { ok: false, error: { message: 'offline' } } : { ok: true, value: { groups: CATALOG } } } },
+  })
+  const { component, options } = registered.get('oh-my-dsh')
+  const ui = await mount(component, options.inject())
+  try {
+    const row = () => ui.container.querySelectorAll('select.pvm-select')[3]
+    const value = row().value
+    const retry = [...ui.container.querySelectorAll('button')].find(button => button.textContent === '重新加载模型')
+    assert.ok(retry)
+    await ui.act(async () => { retry.click() })
+    assert.equal(reads, 2)
+    assert.equal(row().value, value)
+    assert.equal(row().options.length, 2)
+    assert.doesNotMatch(ui.container.textContent, /暂时无法读取/)
+    assert.equal(form.writes.length, 0)
   } finally {
     await ui.unmount()
   }

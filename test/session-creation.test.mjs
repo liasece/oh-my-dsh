@@ -52,7 +52,7 @@ async function harness(t) {
   home.sessionIds.push(parent.id)
   env.parent = parent
   env.step = 5
-  const services = {
+  const services = env.services = {
     agentPresets: {
       composedPreset: ctx => ctx.preset,
       composeFrom: (ctx, owner) => { ctx.preset = owner.preset },
@@ -349,4 +349,24 @@ test('创建后挂入项目失败会返回会话 ID，重放不会另建会话�
   assert.equal(h.live.get(result.sessionId).inbox.length, 0)
   assert.deepEqual(await h.call(), result)
   assert.equal(h.creations.length, 1)
+})
+
+
+test('自定义权限保留父会话的审批覆盖，只有缺少公开接口的旧候选版才用兼容读法', async t => {
+  const h = await harness(t)
+  const { approval, permissionPresets } = h.services
+  permissionPresets.current = () => 'custom'
+  approval.config.policy = 'never'
+  approval.effectivePolicy = () => 'ask'
+  delete approval.overrideOf
+  const childPolicy = async () => {
+    const result = await h.call()
+    const child = h.live.get(result.sessionId)
+    return child.session.events.find(event => event.type === 'approval/policy')?.data.policy
+  }
+  assert.equal(await childPolicy(), 'ask')
+  h.step++
+  approval.overrideOf = () => 'ask'
+  approval.effectivePolicy = () => assert.fail('有公开接口时不调用旧接口')
+  assert.equal(await childPolicy(), 'ask')
 })

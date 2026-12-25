@@ -12,10 +12,13 @@ import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { applyWorkspaceMove, collectProjectSessions, MoveRefusal, planWorkspaceMove } from '../lib/workspace-move/core.js'
+import { applyWorkspaceMove, collectProjectSessions, MoveRefusal, planWorkspaceMove } from '../lib/base/workspace/core.js'
 import { createWorkspaceMove } from '../lib/workspace-move/index.js'
-import { framesText, rewriteLogCwd, scanFrames } from '../lib/workspace-move/jsonl.js'
-import { encodeSegment, projectDir, projectKey } from '../lib/workspace-move/paths.js'
+import { registerRelocateTool } from '../lib/workspace-move/tool.js'
+import { FakeAgentToolRegistry } from './support/agent-tools.mjs'
+import { createWorkspaceRecords } from '../lib/base/workspace/records.js'
+import { framesText, rewriteLogCwd, scanFrames } from '../lib/base/workspace/jsonl.js'
+import { encodeSegment, projectDir, projectKey } from '../lib/base/workspace/paths.js'
 
 /** 造一条与 DSH 同构的日志：头部一帧，此后每批事件一帧。 */
 function makeLog(header, batches) {
@@ -294,7 +297,7 @@ test('宿主端口：列工作区、拒绝活动会话、迁移后对齐内存�
     },
   }
   const section = { enabled: { get: () => true } }
-  const port = createWorkspaceMove(ctx, section)
+  const port = createWorkspaceMove(createWorkspaceRecords(ctx), section)
 
   const listed = await port.list()
   assert.equal(listed.available, true)
@@ -341,7 +344,7 @@ test('宿主端口：列工作区、拒绝活动会话、迁移后对齐内存�
   assert.equal(registry.missingSessionPaths.has('session-bbb'), false)
 
   // 功能关掉后连列表都不读。
-  const off = createWorkspaceMove(ctx, { enabled: { get: () => false } })
+  const off = createWorkspaceMove(createWorkspaceRecords(ctx), { enabled: { get: () => false } })
   assert.deepEqual(await off.list(), { available: true, enabled: false, workspaces: [] })
 })
 
@@ -375,7 +378,7 @@ test('宿主端口：索引形状不是预期 Map 时不半改 record 和索引'
       return undefined
     },
   }
-  const port = createWorkspaceMove(ctx, { enabled: { get: () => true } })
+  const port = createWorkspaceMove(createWorkspaceRecords(ctx), { enabled: { get: () => true } })
   const report = await port.move({ workspaceId: 'ws-1', targetPath: newPath })
 
   assert.equal(report.reindexed, false, '形状不完整就交给重启重建索引')
@@ -387,7 +390,7 @@ test('宿主端口：索引形状不是预期 Map 时不半改 record 和索引'
 
 test('宿主端口：缺少注册表时列表报告不可用，迁移给出 code', async (t) => {
   const ctx = { get: () => undefined }
-  const port = createWorkspaceMove(ctx, {})
+  const port = createWorkspaceMove(createWorkspaceRecords(ctx), {})
   const listed = await port.list()
   assert.equal(listed.available, false)
   assert.equal(listed.code, 'unavailable')
@@ -441,7 +444,7 @@ test('运行判定：attached 但空闲不算在跑，agents 缺席时退回保�
   })
 
   // 一个 idle、一个 running：只有 running 那个挡迁移，名单里也只有它。
-  const port = createWorkspaceMove(ctxWith({ get: id => agents.get(id) }), { enabled: { get: () => true } })
+  const port = createWorkspaceMove(createWorkspaceRecords(ctxWith({ get: id => agents.get(id) })), { enabled: { get: () => true } })
   const listed = await port.list()
   assert.equal(listed.live, 1, '只有 status=running 的算在跑')
   assert.equal(listed.workspaces[0].liveCount, 1)
@@ -453,7 +456,7 @@ test('运行判定：attached 但空闲不算在跑，agents 缺席时退回保�
 
   // agents 服务缺席时无法确认状态，退回旧口径：已 attach 就当作在跑。宁可误拒
   // 一次迁移，也不能让一个正在写日志的会话被搬走。
-  const blind = createWorkspaceMove(ctxWith(undefined), { enabled: { get: () => true } })
+  const blind = createWorkspaceMove(createWorkspaceRecords(ctxWith(undefined)), { enabled: { get: () => true } })
   assert.equal((await blind.list()).live, 2, '取不到运行状态时保守地全算在跑')
 })
 
@@ -471,7 +474,7 @@ test('运行判定：认不出的 Agent 状态按在跑处理，不冒进', asyn
       return undefined
     },
   }
-  const port = createWorkspaceMove(ctx, { enabled: { get: () => true } })
+  const port = createWorkspaceMove(createWorkspaceRecords(ctx), { enabled: { get: () => true } })
   await assert.rejects(
     port.move({ workspaceId: 'ws-1', targetPath: newPath }),
     error => error.code === 'live-sessions',
@@ -535,4 +538,45 @@ test('复制期间旧日志又被写入，即使此时回合已经结束也不�
   assert.equal(writes, 0)
   assert.deepEqual(await readFile(log), latest)
   await assert.rejects(readdir(plan.toDirectory), { code: 'ENOENT' })
+})
+
+test('relocate_workspace 同一步重放仅迁移一次，过期回合与已卸载工具无权写入', async () => {
+  const agent = { id: 'agent', session: { id: 'agent', header: {} } }
+  const project = { id: 'proj', title: 'Demo', path: '/source' }
+  const disposers = []
+  let tool, calls = 0, turn = 1
+  const ctx = {
+    effect(start) { disposers.push(start()) },
+    on() {},
+    get() {},
+    tools: { include(registry) { tool = registry.tools.get('relocate_workspace') } },
+    agents: {
+      get: () => agent, list: () => [agent],
+      turnBoundaryOf: () => ({ lastStepStartSeq: 4, lastTurn: turn }),
+    },
+    workspaceRegistry: { list: () => [project], get: () => undefined },
+  }
+  const gate = Promise.withResolvers()
+  registerRelocateTool(ctx, {
+    enabled: () => true,
+    async move(request, authorized) {
+      calls++
+      assert.equal(request.workspaceId, project.id)
+      await gate.promise
+      if (!authorized()) throw new Error('stale')
+      return { moved: ['session'], skipped: [] }
+    },
+  }, { AgentToolRegistry: FakeAgentToolRegistry, defineTool: spec => spec })
+  const execute = () => tool.execute({ workspace: 'Demo', path: '/target' },
+    { agent, callId: '1', signal: new AbortController().signal })
+  const request = execute()
+  turn++
+  gate.resolve()
+  assert.equal((await request).message, 'stale')
+  const [first, replay] = await Promise.all([execute(), execute()])
+  assert.equal(first.ok, true)
+  assert.deepEqual(replay, first)
+  assert.equal(calls, 2)
+  for (const dispose of disposers.reverse()) dispose()
+  await assert.rejects(execute(), /unavailable/)
 })

@@ -7,8 +7,8 @@ import * as sessionMessaging from './lib/session-messaging/index.js'
 import * as dragReferenceSection from './lib/drag-reference/config.js'
 import * as workspaceStatusSection from './lib/workspace-status/config.js'
 import * as workspaceMoveSection from './lib/workspace-move/config.js'
-import { createWorkspaceMove } from './lib/workspace-move/index.js'
-import { registerRelocateTool } from './lib/workspace-move/tool.js'
+import { createWorkspaceRecords } from './lib/base/workspace/records.js'
+import { createWorkspaceMove, apply as applyWorkspaceTool } from './lib/workspace-move/index.js'
 import * as workspaceTreeMoveSection from './lib/workspace-tree-move/config.js'
 import { createWorkspaceTreeMove } from './lib/workspace-tree-move/index.js'
 import { registerService } from './lib/service.js'
@@ -35,21 +35,22 @@ export const Config = Schema.object({
  * @param config 已解析的配置；设置页能写的字段是活引用，读值时再取。
  */
 export function apply(ctx, config) {
-  const sections = {
-    peakValley: config?.peakValley ?? {},
-    candidates: config?.candidates ?? {},
-  }
+  peakValley.apply(ctx, config?.peakValley ?? {})
 
-  peakValley.apply(ctx, sections.peakValley)
-  const workspaceMove = createWorkspaceMove(ctx, config?.workspaceMove ?? {})
-  // 两个方向共用同一个 DSH 迁移内核，但开关互不牵连：关掉设置页的「工作区
-  // 目录」只影响那一页与 relocate_workspace，从侧栏发起的文件夹迁移照常可用。
-  const workspaceTreeMove = createWorkspaceTreeMove(ctx, config?.workspaceTreeMove ?? {}, { workspaceMove })
-  registerService(ctx, { candidates: sections.candidates, workspaceMove, workspaceTreeMove })
+  // 一个持久化根、一份操作锁。功能入口只传入自己的开关，不能借用同层功能绕过准入。
+  const records = createWorkspaceRecords(ctx)
+  ctx.effect(() => records.dispose, 'oh-my-dsh: workspace migration lifetime')
+  const workspaceMove = createWorkspaceMove(records, config?.workspaceMove)
+  const workspaceTreeMove = createWorkspaceTreeMove(records, config?.workspaceTreeMove)
+  registerService(ctx, {
+    mountCandidates: lifetime => candidates.mountCandidateReader(lifetime, ctx, config?.candidates ?? {}),
+    workspaceMove,
+    workspaceTreeMove,
+  })
+
   sessionCreation.apply(ctx, config?.sessionCreation)
   sessionMessaging.apply(ctx, config?.sessionMessaging)
-  // 目录迁移需要工作区注册表与可写的域表；精简 profile 缺这些服务时不挂工具，页面照常可选。
-  ctx.inject(['tools', 'workspaceRegistry', 'agents'], child => registerRelocateTool(child, workspaceMove))
+  applyWorkspaceTool(ctx, workspaceMove)
 
   // 本插件自带一页 OhMyDSH 设置，关掉宿主按 schema 自动生成的那一份，避免两处编辑同一批字段。
   ctx.inject(['settings'], child => {
