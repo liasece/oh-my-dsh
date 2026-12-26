@@ -115,6 +115,15 @@ test('插件实际导出路径、安装默认段与双语资源必须和 Host �
 test('功能样式可组织子项，但不接管开关留白', () => {
   const file = 'client/src/features/candidates/ui/styles.css'
   assert.deepEqual(inspect({ [file]: '.omd-switch .hint{padding:0}.row{gap:8px}' }), [])
-  reject({ [file]: '.row .omd-switch{padding:2px}' }, 'layout')
+  reject({ [file]: '.row .omd-switch{padding:2px}', 'client/src/base/ui/layout.css': '.omd-switch{display:flex}' }, 'layout')
   reject({ [file]: '.omd-switch{margin-inline:4px}' }, 'layout')
 })
+
+test('未知名称的组件同样受检查', () => {
+  const name = '.probe-' + Math.random().toString(36).slice(2);
+  const control = 'client/src/base/ui/layout.css'
+  const host = 'client/src/features/candidates/ui/styles.css'
+  assert.deepEqual(inspect({[control]: name+'{padding:6px}',[host]: '.row{gap:5px}'}), [])
+  reject({[control]: name+'{padding:6px}',[host]: '.row '+name+'{padding-inline:4px}'}, 'layout')
+  reject({[control]: name+'{margin:6px}'}, 'layout')
+});

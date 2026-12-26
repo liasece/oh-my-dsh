@@ -145,7 +145,6 @@ function analyze(file, source, edge, error, checkGlobals) {
   const hostLoader = file === 'lib/shipped.js'
   if (file.endsWith('.css')) {
     const css = source.replace(/\/\*[\s\S]*?\*\//g, '')
-    checkSpacing(file, css, message => error('layout', message))
     if (!isLayout(file) && layout.test(css)) error('layout', '视口与安全区由 base 统一分配')
     if (/@import\b|url\((?!\s*["']?#)/i.test(css)) error('resource', '样式只能使用本地片段引用')
     return
@@ -261,7 +260,7 @@ function analyze(file, source, edge, error, checkGlobals) {
 
 /** 输入为仓库相对路径与代码，用同一个入口验证生产目录和故意越层的样本。 */
 export function inspectModules(files, { checkGlobals = true } = {}) {
-  const errors = []
+  const errors = spacingIssues(files)
   const graph = new Map()
   for (const [file, source] of files) {
     const error = (rule, message, line = 1) => errors.push(`${file}:${line} [${rule}] ${message}`)
@@ -338,34 +337,63 @@ function inventory(root) {
   return files
 }
 
-function spacingOwner(name) {
-  return /^omd-(?:switch|iconButton|dialog|panel|floatingHint|pageTitle|pageIntro)$/.test(name)
-    ? /\/base\/ui\/layout\.css$/
-    : null
-}
-// 只判断声明实际落到的控件，允许父布局设置自身留白与子项间隔。
-function checkSpacing(file, source, report) {
-  const clean = source.replace(/\/\*[\s\S]*?\*\//g, '')
-  for (const [, list, body] of clean.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-    const padding = /(?:^|;)\s*padding(?:-[\w-]+)?\s*:/i.test(body)
-    const margin = [...body.matchAll(/(?:^|;)\s*margin(?:-[\w-]+)?\s*:\s*([^;]+)/gi)].some(
-      (m) => !/^(?:0(?:px)?|auto)(?:\s+(?:0(?:px)?|auto))*$/.test(m[1].trim()),
-    )
-    for (const selector of list.replace(/:(?:has|not)\([^()]*\)/g, '').split(',')) {
-      const target = selector
-        .trim()
-        .split(/[\s>+~]+/)
-        .pop()
-      if (target.includes('::')) continue
-      for (const [, name] of target.matchAll(/\.([\w-]+)/g)) {
-        const owner = spacingOwner(name)
-        if (!owner) continue
-        if (padding && !owner.test(file)) report('业务样式越界设置组件内边距 ' + selector.trim())
-        if (margin && selector.trim() === '.' + name) report('普通组件根节点自带外边距 ' + name)
+// 从所有样式声明和视图工厂推导边界，不用组件注册表。先索引再检查，遍历顺序不影响结果。
+function spacingIssues(files) {
+  const roots = new Set(), nested = new Set(), definitions = new Map(), rules = [], issues = new Set();
+  for (const [file, source] of files) {
+    if (!/\.(css|html|[cm]?[jt]sx?)$/.test(file)) continue;
+    if (file.endsWith('.html')) {
+      for (const hit of source.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi))
+        for (const issue of spacingIssues(new Map([[file+'.css',hit[1]]]))) issues.add(issue);
+    }
+    if (!file.endsWith('.css')) {
+      for (const m of source.matchAll(/(?:\bclass(?:Name)?\s*[:=]\s*|\bclassList\.add\(\s*|\b\w+\(\s*['"]\w+['"],\s*[^,;\n]*,\s*)["'\x60]([\w -]+)/g))
+        for (const name of m[1].trim().split(/\s+/)) nested.add(name);
+      for (const m of source.matchAll(/(?:\breturn\s+|=>\s*)\(?(?:["'\x60]<[\w-]+[^>]*?\bclass=|\w+\(\s*['"]\w+['"],\s*(?:\{[^{}]*?\bclassName:\s*|[^,;\n]*,\s*))["'\x60]([\w -]+)/g))
+        for (const name of m[1].trim().split(/\s+/)) roots.add(name);
+      for (const m of source.matchAll(/\b(\w+)\.className\s*=\s*["'\x60]([\w -]+)/g)) {
+        const rest = source.slice(m.index + m[0].length).split(/\n\s*}/,1)[0];
+        if ([...rest.matchAll(/\breturn\s+(\w+)/g)].some(hit => hit[1] === m[1]))
+          for (const name of m[2].trim().split(/\s+/)) roots.add(name);
+      }
+      for (const m of source.matchAll(/\b(?:h|createElement)\(\s*[A-Z][\w.]*\s*,\s*\{[^}]*\bstyle:\s*\{[^}]*\bpadding\w*\s*:/g))
+        issues.add(file + ' [layout] 越界设置组件内边距 ' + m[0].split(',')[0]);
+      continue;
+    }
+    for (const rule of source.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      const prelude = rule[1].replace(/\/\*[\s\S]*?\*\//g, '').replace(/:(?:not|has)\([^()]*\)/g, '');
+      const body = rule[2].replace(/\/\*[\s\S]*?\*\//g, '');
+      const padding = /(?:^|;)\s*padding(?:-[\w-]+)?\s*:/i.test(body);
+      const margin = [...body.matchAll(/(?:^|;)\s*margin(?:-[\w-]+)?\s*:\s*([^;]+)/gi)].some(
+        m => !/^(?:(?:0(?:[a-z%]+)?|auto)\s*)+(?:!important)?$/i.test(m[1].trim()));
+      for (const selector of prelude.split(',').map(s => s.trim())) {
+        const target = selector.split(/[>+~\s]+/).at(-1);
+        if (/::|:(?:before|after)\b/.test(target)) continue;
+        if (/^\.[\w-]+$/.test(selector) && body.replace(/\bmargin[\w-]*\s*:[^;]+;?/gi, '').trim()) {
+          const name = selector.slice(1);
+          if (!definitions.has(name)) definitions.set(name, new Set());
+          definitions.get(name).add(file);
+        }
+        if (padding || margin) rules.push({file, selector, target, padding, margin,
+          necessary: /\/\*\s*@layout-outer\s+\S[^*]{5,}\*\//.test(rule[1])});
       }
     }
   }
+  for (const {file, selector, target, padding, margin, necessary} of rules) {
+    for (const [, name] of target.matchAll(/\.([\w-]+)/g)) {
+      const owners = definitions.get(name);
+      // 同一个元素的多个类可以共同声明自身样式；检查的是实际的目标，不能仅凭祖先认定越权。
+      const local = [...target.matchAll(/\.([\w-]+)/g)].some(m => definitions.get(m[1])?.has(file));
+      if (padding && ((owners && !local) || (selector !== target && roots.has(name))))
+        issues.add(file + ' [layout] 越界设置组件内边距 ' + selector);
+      if (margin && !necessary && selector === target && (roots.has(name) || !nested.has(name)))
+        issues.add(file + ' [layout] 普通组件根节点自带外边距 ' + selector);
+    }
+  }
+  return [...issues];
 }
+
+
 
 export function inspectResources(files) {
   const issues = []

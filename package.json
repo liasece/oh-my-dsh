@@ -1,6 +1,6 @@
 {
   "name": "oh-my-dsh",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "module",
   "description": "DSH 的峰谷模型路由、提示词候选、拖动引用、agent 会话创建、独立会话互发消息、工作区目录迁移、工作区文件夹迁移与工作区状态，共用一页设置。",
   "keywords": [
