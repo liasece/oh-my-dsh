@@ -111,3 +111,10 @@ test('插件实际导出路径、安装默认段与双语资源必须和 Host �
   const issues = inspectResources(files).join('\n')
   for (const expected of ['client/src/data/settings.js', 'locale/en.json', './client', 'cordis.patch.yml', 'icon.svg']) assert(issues.includes(expected))
 })
+
+test('功能样式可组织子项，但不接管开关留白', () => {
+  const file = 'client/src/features/candidates/ui/styles.css'
+  assert.deepEqual(inspect({ [file]: '.omd-switch .hint{padding:0}.row{gap:8px}' }), [])
+  reject({ [file]: '.row .omd-switch{padding:2px}' }, 'layout')
+  reject({ [file]: '.omd-switch{margin-inline:4px}' }, 'layout')
+})

@@ -145,6 +145,7 @@ function analyze(file, source, edge, error, checkGlobals) {
   const hostLoader = file === 'lib/shipped.js'
   if (file.endsWith('.css')) {
     const css = source.replace(/\/\*[\s\S]*?\*\//g, '')
+    checkSpacing(file, css, message => error('layout', message))
     if (!isLayout(file) && layout.test(css)) error('layout', '视口与安全区由 base 统一分配')
     if (/@import\b|url\((?!\s*["']?#)/i.test(css)) error('resource', '样式只能使用本地片段引用')
     return
@@ -335,6 +336,35 @@ function inventory(root) {
   }
   collect('')
   return files
+}
+
+function spacingOwner(name) {
+  return /^omd-(?:switch|iconButton|dialog|panel|floatingHint|pageTitle|pageIntro)$/.test(name)
+    ? /\/base\/ui\/layout\.css$/
+    : null
+}
+// 只判断声明实际落到的控件，允许父布局设置自身留白与子项间隔。
+function checkSpacing(file, source, report) {
+  const clean = source.replace(/\/\*[\s\S]*?\*\//g, '')
+  for (const [, list, body] of clean.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const padding = /(?:^|;)\s*padding(?:-[\w-]+)?\s*:/i.test(body)
+    const margin = [...body.matchAll(/(?:^|;)\s*margin(?:-[\w-]+)?\s*:\s*([^;]+)/gi)].some(
+      (m) => !/^(?:0(?:px)?|auto)(?:\s+(?:0(?:px)?|auto))*$/.test(m[1].trim()),
+    )
+    for (const selector of list.replace(/:(?:has|not)\([^()]*\)/g, '').split(',')) {
+      const target = selector
+        .trim()
+        .split(/[\s>+~]+/)
+        .pop()
+      if (target.includes('::')) continue
+      for (const [, name] of target.matchAll(/\.([\w-]+)/g)) {
+        const owner = spacingOwner(name)
+        if (!owner) continue
+        if (padding && !owner.test(file)) report('业务样式越界设置组件内边距 ' + selector.trim())
+        if (margin && selector.trim() === '.' + name) report('普通组件根节点自带外边距 ' + name)
+      }
+    }
+  }
 }
 
 export function inspectResources(files) {
