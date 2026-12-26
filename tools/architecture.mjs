@@ -339,6 +339,7 @@ function inventory(root) {
 
 // 从所有样式声明和视图工厂推导边界，不用组件注册表。先索引再检查，遍历顺序不影响结果。
 function spacingIssues(files) {
+  const components = new Map();
   const roots = new Set(), nested = new Set(), definitions = new Map(), rules = [], issues = new Set();
   for (const [file, source] of files) {
     if (!/\.(css|html|[cm]?[jt]sx?)$/.test(file)) continue;
@@ -373,18 +374,24 @@ function spacingIssues(files) {
           const name = selector.slice(1);
           if (!definitions.has(name)) definitions.set(name, new Set());
           definitions.get(name).add(file);
+          if (/(?:^|;)\s*(?!padding|margin)[a-z-]+\s*:/i.test(body)) {
+            if (!components.has(name)) components.set(name, new Set());
+            components.get(name).add(file);
+          }
         }
-        if (padding || margin) rules.push({file, selector, target, padding, margin,
+        if (padding || margin) rules.push({localDefinition: /(?:^|;)\s*(?!padding|margin)[a-z-]+\s*:/i.test(body), file, selector, target, padding, margin,
           necessary: /\/\*\s*@layout-outer\s+\S[^*]{5,}\*\//.test(rule[1])});
       }
     }
   }
-  for (const {file, selector, target, padding, margin, necessary} of rules) {
+  for (const {file, selector, target, padding, margin, necessary, localDefinition} of rules) {
     for (const [, name] of target.matchAll(/\.([\w-]+)/g)) {
       const owners = definitions.get(name);
+      // 两个文件都写了独立选择器时，只有补丁声明的一方不能取得控件所有权。
+      const duplicate = owners?.size > 1 && selector === target;
       // 同一个元素的多个类可以共同声明自身样式；检查的是实际的目标，不能仅凭祖先认定越权。
       const local = [...target.matchAll(/\.([\w-]+)/g)].some(m => definitions.get(m[1])?.has(file));
-      if (padding && ((owners && !local) || (selector !== target && roots.has(name))))
+      if (padding && ((owners && !local) || (duplicate && !localDefinition && !components.get(name)?.has(file)) || (selector !== target && roots.has(name))))
         issues.add(file + ' [layout] 越界设置组件内边距 ' + selector);
       if (margin && !necessary && selector === target && (roots.has(name) || !nested.has(name)))
         issues.add(file + ' [layout] 普通组件根节点自带外边距 ' + selector);
